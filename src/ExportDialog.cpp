@@ -59,7 +59,7 @@ void ExportDialog::setupUI() {
     softLay->setContentsMargins(18, 14, 18, 14);
     softLay->setSpacing(6);
 
-    m_softeningSlider = new GlassSliderControl("Edge Softening (Anti-Fringe)", 0, 5, 0);
+    m_softeningSlider = new GlassSliderControl("Edge Softening (-5..+5)", -5, 5, 0);
     m_softeningSlider->setZeroLabel("Off");
     softLay->addWidget(m_softeningSlider);
 
@@ -153,7 +153,7 @@ void ExportDialog::updatePreview() {
     if (!m_processor || !m_processor->hasImage()) return;
 
     cv::Mat processed;
-    if (m_softeningLevel > 0) {
+    if (m_softeningLevel != 0) {
         processed = m_processor->applySoftening(m_processor->getCurrentImage(), m_softeningLevel);
     } else {
         processed = m_processor->getCurrentImage();

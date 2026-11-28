@@ -694,8 +694,9 @@ void MainWindow::setupStudioLayout() {
     // 2) TOLERANCE / BRUSH SIZE / EDGE SOFTENING (with precision ▲/▼ steppers!)
     m_toleranceSlider = new GlassSliderControl("Tolerance", 0, 255, 50);
     m_brushSizeSlider = new GlassSliderControl("Brush Size", 1, 200, 10, " px");
-    m_softeningSlider = new GlassSliderControl("Edge Softening", 0, 5, 0);
+    m_softeningSlider = new GlassSliderControl("Edge Softening", -5, 5, 0);
     m_softeningSlider->setZeroLabel("Off");
+    m_softeningSlider->setToolTip("Negative (-5..-1): Sharpen / Reverse Soft Edges  ·  0: Original  ·  Positive (+1..+5): Soften / Anti-Alias");
 
     lay->addWidget(m_toleranceSlider);
     lay->addWidget(m_brushSizeSlider);
@@ -1344,7 +1345,13 @@ void MainWindow::connectSignals() {
     connect(m_softeningSlider, &GlassSliderControl::valueChanged, this, [this](int v) {
         m_lastActiveSlider = m_softeningSlider;
         m_canvas->setEdgeSoftening(v);
-        showToast(v > 0 ? QString("Edge softening: %1").arg(v) : "Edge softening off", 1400);
+        if (v > 0) {
+            showToast(QString("Edge softening: +%1 (anti-alias)").arg(v), 1500);
+        } else if (v < 0) {
+            showToast(QString("Edge sharpening: %1 (reverse-soften)").arg(v), 1500);
+        } else {
+            showToast("Edge softening off (original mask restored)", 1500);
+        }
     });
 
     connect(m_compareSwitch, &QAbstractButton::toggled, this, [this](bool checked) {

@@ -145,7 +145,7 @@ bool ImageProcessor::exportImageData(const cv::Mat& currentImg, const cv::Mat& o
                                      const QString& path, int edgeSoftenLevel) {
     if (currentImg.empty()) return false;
 
-    cv::Mat softened = (edgeSoftenLevel > 0)
+    cv::Mat softened = (edgeSoftenLevel != 0)
         ? applySoftening(currentImg, edgeSoftenLevel)
         : currentImg;
 
@@ -760,28 +760,66 @@ void ImageProcessor::repairAlongPath(const QPoint& start, const QPoint& end, int
     }
 }
 
-// Edge Softening
+// Bipolar Edge Softening (+1..+5: soften/anti-alias) & Edge Tightening (-1..-5: de-blur/reverse-soften)
 cv::Mat ImageProcessor::applySoftening(const cv::Mat& image, int level) {
     if (level == 0 || image.empty()) return image.clone();
 
     cv::Mat result = image.clone();
-    
+
     cv::Mat alpha;
     cv::extractChannel(result, alpha, 3);
-    
+
+    if (level < 0) {
+        // Negative scale (-1..-5): sharpen & tighten soft/aliased semi-transparent fringes back to crisp edges
+        const int k = std::clamp(-level, 1, 5);
+        cv::Mat alphaF;
+        alpha.convertTo(alphaF, CV_32F);
+
+        cv::Mat blurF;
+        cv::GaussianBlur(alphaF, blurF, cv::Size(3, 3), 0.0);
+
+        // Edge band: any semi-transparent pixel or 1px border around alpha transitions
+        cv::Mat kernel = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(3, 3));
+        cv::Mat dilated, eroded, edgeMask;
+        cv::dilate(alpha, dilated, kernel);
+        cv::erode(alpha, eroded, kernel);
+        cv::subtract(dilated, eroded, edgeMask);
+
+        const float unsharpAmt = 0.35f * static_cast<float>(k);
+        const float contrastGain = 1.0f + 0.75f * static_cast<float>(k);
+
+        for (int y = 0; y < result.rows; ++y) {
+            const uchar* aRow = alpha.ptr<uchar>(y);
+            const uchar* eRow = edgeMask.ptr<uchar>(y);
+            const float* afRow = alphaF.ptr<float>(y);
+            const float* bfRow = blurF.ptr<float>(y);
+            cv::Vec4b* resRow = result.ptr<cv::Vec4b>(y);
+
+            for (int x = 0; x < result.cols; ++x) {
+                const uchar a = aRow[x];
+                if ((a > 0 && a < 255) || eRow[x] > 0) {
+                    const float sharpened = afRow[x] + (afRow[x] - bfRow[x]) * unsharpAmt;
+                    const float tightened = (sharpened - 127.5f) * contrastGain + 127.5f;
+                    resRow[x][3] = static_cast<uchar>(std::clamp(std::lround(tightened), 0L, 255L));
+                }
+            }
+        }
+        return result;
+    }
+
     int morphSize = 2 + level;
     cv::Mat kernel = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(morphSize, morphSize));
-    
+
     cv::Mat dilated, eroded, edgeMask;
     cv::dilate(alpha, dilated, kernel);
     cv::erode(alpha, eroded, kernel);
     cv::subtract(dilated, eroded, edgeMask);
-    
+
     int blurSize = 3 + level * 4;
     if (blurSize % 2 == 0) blurSize++;
     cv::Mat blurredAlpha;
     cv::GaussianBlur(alpha, blurredAlpha, cv::Size(blurSize, blurSize), 0);
-    
+
     float blendLUT[256];
     float levelFactor = level / 3.0f;
     for (int i = 0; i < 256; ++i) {
@@ -799,7 +837,7 @@ cv::Mat ImageProcessor::applySoftening(const cv::Mat& image, int level) {
             if (edgeVal > 0) {
                 float blend = blendLUT[edgeVal];
                 resRow[x][3] = static_cast<uchar>(
-                    alphaRow[x] * (1.0f - blend) + 
+                    alphaRow[x] * (1.0f - blend) +
                     blurRow[x] * blend
                 );
             }

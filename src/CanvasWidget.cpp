@@ -187,7 +187,7 @@ void CanvasWidget::setLoadedCaches(const QImage& displayPremul, const QImage& di
     m_renderedRegion = QRect(0, 0, displayPremul.width(), displayPremul.height());
     m_isLargeImage = false;
 
-    if (m_edgeSoftening > 0 && m_bgType != Infrared && m_processor && m_processor->hasImage()) {
+    if (m_edgeSoftening != 0 && m_bgType != Infrared && m_processor && m_processor->hasImage()) {
         cv::Mat result = m_processor->applySoftening(m_processor->getCurrentImage(), m_edgeSoftening);
         m_softenedImage = QImage(result.data, result.cols, result.rows,
                                  static_cast<int>(result.step), QImage::Format_ARGB32)
@@ -233,7 +233,7 @@ void CanvasWidget::rebuildFullCache() {
             ensureBlurredOriginal();
         }
 
-        if (m_edgeSoftening > 0 && m_bgType != Infrared) {
+        if (m_edgeSoftening != 0 && m_bgType != Infrared) {
             cv::Mat result = m_processor->applySoftening(m_processor->getCurrentImage(), m_edgeSoftening);
             m_softenedImage = QImage(result.data, result.cols, result.rows,
                                      static_cast<int>(result.step), QImage::Format_ARGB32)
@@ -671,7 +671,7 @@ void CanvasWidget::setEdgeSoftening(int level) {
         return;
     }
 
-    if (level > 0) {
+    if (level != 0) {
         cv::Mat result = m_processor->applySoftening(m_processor->getCurrentImage(), level);
         m_softenedImage = QImage(result.data, result.cols, result.rows,
                                  static_cast<int>(result.step), QImage::Format_ARGB32)
@@ -807,7 +807,7 @@ void CanvasWidget::setBackgroundType(BackgroundType type) {
             m_processor->updateDisplayRegion(m_displayImage, QRect(0, 0, w, h));
             m_displayDirty = false;
             m_displayMipDirty = true;
-            if (m_edgeSoftening > 0) {
+            if (m_edgeSoftening != 0) {
                 cv::Mat result = m_processor->applySoftening(m_processor->getCurrentImage(), m_edgeSoftening);
                 m_softenedImage = QImage(result.data, result.cols, result.rows,
                                          static_cast<int>(result.step), QImage::Format_ARGB32)
@@ -900,7 +900,7 @@ void CanvasWidget::drawImage(QPainter& painter, const QRect& clipRect) {
         srcScale = static_cast<double>(m_displayMip4.width()) / std::max(1, m_displayImage.width());
     } else if (m_bgType == Infrared && !m_infraredImage.isNull()) {
         imgToDraw = &m_infraredImage;
-    } else if (!m_isDrawing && m_edgeSoftening > 0 && !m_softenedImage.isNull()) {
+    } else if (!m_isDrawing && m_edgeSoftening != 0 && !m_softenedImage.isNull()) {
         imgToDraw = &m_softenedImage;
     }
 
@@ -1012,7 +1012,7 @@ void CanvasWidget::mousePressEvent(QMouseEvent* event) {
                     scheduleInfraredHaloScan(140);
                 } else {
                     updateDisplayMipRegion(dirtyRect);
-                    if (m_edgeSoftening > 0 && m_processor && m_processor->hasImage()) {
+                    if (m_edgeSoftening != 0 && m_processor && m_processor->hasImage()) {
                         cv::Mat result = m_processor->applySoftening(m_processor->getCurrentImage(), m_edgeSoftening);
                         m_softenedImage = QImage(result.data, result.cols, result.rows,
                                                  static_cast<int>(result.step), QImage::Format_ARGB32)
@@ -1156,7 +1156,7 @@ void CanvasWidget::mouseReleaseEvent(QMouseEvent* event) {
         } else {
             rebuildMipCache();
             m_displayMipDirty = false;
-            if (m_edgeSoftening > 0 && m_processor && m_processor->hasImage()) {
+            if (m_edgeSoftening != 0 && m_processor && m_processor->hasImage()) {
                 cv::Mat result = m_processor->applySoftening(m_processor->getCurrentImage(), m_edgeSoftening);
                 m_softenedImage = QImage(result.data, result.cols, result.rows,
                                          static_cast<int>(result.step), QImage::Format_ARGB32)
