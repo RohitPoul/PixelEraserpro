@@ -770,37 +770,35 @@ cv::Mat ImageProcessor::applySoftening(const cv::Mat& image, int level) {
     cv::extractChannel(result, alpha, 3);
 
     if (level < 0) {
-        // Negative scale (-1..-5): sharpen & tighten soft/aliased semi-transparent fringes back to crisp edges
+        // Pure monotonic reverse-aliasing LUT (zero ringing, zero overlapping/doubled edges!).
+        // A Gaussian-blurred step edge crosses 50% (127.5) at the exact original hard boundary,
+        // so symmetrically clamping [0..lo]->0 and [hi..255]->255 cleanly reverses anti-aliasing.
+        static constexpr int kLo[6] = { 0,  25,  55,  85, 110, 128 };
+        static constexpr int kHi[6] = { 255, 230, 200, 170, 145, 128 };
         const int k = std::clamp(-level, 1, 5);
-        cv::Mat alphaF;
-        alpha.convertTo(alphaF, CV_32F);
+        const int lo = kLo[k];
+        const int hi = kHi[k];
 
-        cv::Mat blurF;
-        cv::GaussianBlur(alphaF, blurF, cv::Size(3, 3), 0.0);
-
-        // Edge band: any semi-transparent pixel or 1px border around alpha transitions
-        cv::Mat kernel = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(3, 3));
-        cv::Mat dilated, eroded, edgeMask;
-        cv::dilate(alpha, dilated, kernel);
-        cv::erode(alpha, eroded, kernel);
-        cv::subtract(dilated, eroded, edgeMask);
-
-        const float unsharpAmt = 0.35f * static_cast<float>(k);
-        const float contrastGain = 1.0f + 0.75f * static_cast<float>(k);
+        uchar lut[256];
+        for (int a = 0; a < 256; ++a) {
+            if (k == 5) {
+                lut[a] = (a >= 128) ? 255 : 0;
+            } else if (a <= lo) {
+                lut[a] = 0;
+            } else if (a >= hi) {
+                lut[a] = 255;
+            } else {
+                const float t = static_cast<float>(a - lo) / static_cast<float>(hi - lo);
+                lut[a] = static_cast<uchar>(std::clamp(static_cast<int>(std::lround(t * 255.0f)), 0, 255));
+            }
+        }
 
         for (int y = 0; y < result.rows; ++y) {
-            const uchar* aRow = alpha.ptr<uchar>(y);
-            const uchar* eRow = edgeMask.ptr<uchar>(y);
-            const float* afRow = alphaF.ptr<float>(y);
-            const float* bfRow = blurF.ptr<float>(y);
             cv::Vec4b* resRow = result.ptr<cv::Vec4b>(y);
-
             for (int x = 0; x < result.cols; ++x) {
-                const uchar a = aRow[x];
-                if ((a > 0 && a < 255) || eRow[x] > 0) {
-                    const float sharpened = afRow[x] + (afRow[x] - bfRow[x]) * unsharpAmt;
-                    const float tightened = (sharpened - 127.5f) * contrastGain + 127.5f;
-                    resRow[x][3] = static_cast<uchar>(std::clamp(std::lround(tightened), 0L, 255L));
+                const uchar a = resRow[x][3];
+                if (a > 0 && a < 255) {
+                    resRow[x][3] = lut[a];
                 }
             }
         }

@@ -127,9 +127,12 @@ CanvasWidget::CanvasWidget(QWidget* parent)
         m_irDustMask = res.dustMask;
         m_irDustHalo = res.dustHalo;
 
-        const int H = cur.rows;
-        const int W = cur.cols;
-        shadeInfraredRect(cur, m_infraredImage, QRect(0, 0, W, H), &m_irDustMask, &m_irDustHalo);
+        const cv::Mat effective = (m_edgeSoftening != 0)
+            ? m_processor->applySoftening(cur, m_edgeSoftening)
+            : cur;
+        const int H = effective.rows;
+        const int W = effective.cols;
+        shadeInfraredRect(effective, m_infraredImage, QRect(0, 0, W, H), &m_irDustMask, &m_irDustHalo);
 
         rebuildInfraredMipRegion(QRect(0, 0, W, H));
         m_dustChunkCount = res.dustChunks;
@@ -405,12 +408,16 @@ void CanvasWidget::rebuildInfraredBaseOnly() {
         return;
     }
 
-    const cv::Mat& cur = m_processor->getCurrentImage();
-    if (cur.empty() || cur.channels() != 4) {
+    const cv::Mat& rawCur = m_processor->getCurrentImage();
+    if (rawCur.empty() || rawCur.channels() != 4) {
         m_infraredImage = QImage();
         m_infraredMip4 = QImage();
         return;
     }
+
+    const cv::Mat cur = (m_edgeSoftening != 0)
+        ? m_processor->applySoftening(rawCur, m_edgeSoftening)
+        : rawCur;
 
     const int H = cur.rows;
     const int W = cur.cols;
@@ -447,8 +454,12 @@ void CanvasWidget::startInfraredHaloScan() {
         return;
     }
 
-    const cv::Mat& cur = m_processor->getCurrentImage();
-    if (cur.empty() || cur.channels() != 4) return;
+    const cv::Mat& rawCur = m_processor->getCurrentImage();
+    if (rawCur.empty() || rawCur.channels() != 4) return;
+
+    const cv::Mat cur = (m_edgeSoftening != 0)
+        ? m_processor->applySoftening(rawCur, m_edgeSoftening)
+        : rawCur;
 
     cv::Mat alpha;
     cv::extractChannel(cur, alpha, 3);
@@ -667,6 +678,16 @@ void CanvasWidget::setEdgeSoftening(int level) {
 
     if (!m_processor || !m_processor->hasImage()) {
         m_softenedImage = QImage();
+        update();
+        return;
+    }
+
+    if (m_bgType == Infrared) {
+        // Reflect +1..+5 softening and -1..-5 reverse-aliasing live inside Infrared mode!
+        m_softenedImage = QImage();
+        m_displayDirty = true;
+        m_displayMipDirty = true;
+        rebuildInfraredCache();
         update();
         return;
     }
@@ -1152,7 +1173,11 @@ void CanvasWidget::mouseReleaseEvent(QMouseEvent* event) {
         m_historyManager->saveState();
         if (m_bgType == Infrared) {
             m_displayMipDirty = true;
-            scheduleInfraredHaloScan(140);
+            if (m_edgeSoftening != 0) {
+                rebuildInfraredCache();
+            } else {
+                scheduleInfraredHaloScan(140);
+            }
         } else {
             rebuildMipCache();
             m_displayMipDirty = false;
