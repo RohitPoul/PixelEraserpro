@@ -52,6 +52,7 @@ public:
     bool isShowingOriginal() const { return m_showOriginal; }
     void setCompareOpacity(double opacity);
     void setEdgeSoftening(int level);
+    bool applyEdgeSofteningToMask();
     void setSpaceHeld(bool held);
 
     // Real-time frosted glass backdrop blur renderer for floating GlassPanels

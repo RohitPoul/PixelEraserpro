@@ -538,10 +538,53 @@ void CanvasWidget::updateInfraredRegion(const QRect& imageRect) {
     const cv::Mat& cur = m_processor->getCurrentImage();
     if (cur.empty() || cur.channels() != 4) return;
 
-    QRect clamped = imageRect.intersected(QRect(0, 0, cur.cols, cur.rows));
+    const QRect fullBounds(0, 0, cur.cols, cur.rows);
+    const QRect clamped = imageRect.intersected(fullBounds);
     if (clamped.isEmpty()) return;
 
-    shadeInfraredRect(cur, m_infraredImage, clamped, &m_irDustMask, &m_irDustHalo);
+    if (m_edgeSoftening != 0) {
+        // Apply softening/reverse-aliasing ONLY to the tiny brushed ROI so brushing stays 120 FPS & 100% WYSIWYG
+        const int pad = (m_edgeSoftening > 0) ? ((3 + m_edgeSoftening * 4) / 2 + (2 + m_edgeSoftening) + 2) : 0;
+        const QRect padded = clamped.adjusted(-pad, -pad, pad, pad).intersected(fullBounds);
+        cv::Mat roiIn = cur(cv::Rect(padded.x(), padded.y(), padded.width(), padded.height()));
+        cv::Mat roiOut = m_processor->applySoftening(roiIn, m_edgeSoftening);
+
+        const int ox = clamped.x() - padded.x();
+        const int oy = clamped.y() - padded.y();
+        const uint32_t* const lut = infraredAlphaLut().data();
+        const bool hasMasks = (m_irDustMask.rows == cur.rows && m_irDustMask.cols == cur.cols &&
+                               m_irDustHalo.rows == cur.rows && m_irDustHalo.cols == cur.cols);
+        uchar* const irBase = m_infraredImage.bits();
+        const int irStride = m_infraredImage.bytesPerLine();
+
+        for (int dy = 0; dy < clamped.height(); ++dy) {
+            const int y = clamped.y() + dy;
+            const cv::Vec4b* src = roiOut.ptr<cv::Vec4b>(oy + dy) + ox;
+            uint32_t* dst = reinterpret_cast<uint32_t*>(irBase + static_cast<size_t>(y) * irStride) + clamped.x();
+            const uchar* dRow = hasMasks ? (m_irDustMask.ptr<uchar>(y) + clamped.x()) : nullptr;
+            const uchar* hRow = hasMasks ? (m_irDustHalo.ptr<uchar>(y) + clamped.x()) : nullptr;
+            for (int dx = 0; dx < clamped.width(); ++dx) {
+                const uchar a = src[dx][3];
+                if (a == 0) {
+                    dst[dx] = (hasMasks && hRow[dx] && !dRow[dx]) ? kIrHaloColor : 0u;
+                } else if (hasMasks && dRow[dx]) {
+                    dst[dx] = kIrDustColor;
+                } else if (a <= 230) {
+                    dst[dx] = lut[a];
+                } else {
+                    const uint32_t lum = (static_cast<uint32_t>(src[dx][2]) * 77u +
+                                          static_cast<uint32_t>(src[dx][1]) * 150u +
+                                          static_cast<uint32_t>(src[dx][0]) * 29u) >> 8;
+                    const uint32_t dim = 24u + (lum * 72u) / 255u;
+                    const uint32_t outB = (dim + 18u <= 255u) ? (dim + 18u) : 255u;
+                    const uint32_t outG = (dim + 6u <= 255u) ? (dim + 6u) : 255u;
+                    dst[dx] = 0xFF000000u | (dim << 16) | (outG << 8) | outB;
+                }
+            }
+        }
+    } else {
+        shadeInfraredRect(cur, m_infraredImage, clamped, &m_irDustMask, &m_irDustHalo);
+    }
     rebuildInfraredMipRegion(clamped);
 }
 
@@ -704,6 +747,30 @@ void CanvasWidget::setEdgeSoftening(int level) {
     update();
 }
 
+bool CanvasWidget::applyEdgeSofteningToMask() {
+    if (m_edgeSoftening == 0 || !m_processor || !m_processor->hasImage()) return false;
+
+    cv::Mat& cur = m_processor->getCurrentImage();
+    if (cur.empty() || cur.channels() != 4) return false;
+
+    if (m_historyManager) {
+        m_historyManager->saveStateBeforeChange();
+    }
+
+    cur = m_processor->applySoftening(cur, m_edgeSoftening);
+    m_edgeSoftening = 0;
+    m_softenedImage = QImage();
+
+    if (m_historyManager) {
+        m_historyManager->saveState();
+    }
+
+    rebuildFullCache();
+    emit imageModified();
+    update();
+    return true;
+}
+
 void CanvasWidget::updateRegion(const QRect& imageRect) {
     if (!m_processor || !m_processor->hasImage()) return;
 
@@ -714,6 +781,50 @@ void CanvasWidget::updateRegion(const QRect& imageRect) {
     } else {
         if (m_displayImage.isNull()) return;
         m_processor->updateDisplayRegion(m_displayImage, imageRect);
+
+        // Live WYSIWYG brush update directly into m_softenedImage so brushing NEVER flips back to raw pixels!
+        if (m_edgeSoftening != 0) {
+            const cv::Mat& cur = m_processor->getCurrentImage();
+            const QRect fullBounds(0, 0, cur.cols, cur.rows);
+            const QRect clamped = imageRect.intersected(fullBounds);
+            if (!clamped.isEmpty()) {
+                if (m_softenedImage.width() != cur.cols || m_softenedImage.height() != cur.rows ||
+                    m_softenedImage.format() != QImage::Format_ARGB32_Premultiplied) {
+                    cv::Mat fullRes = m_processor->applySoftening(cur, m_edgeSoftening);
+                    m_softenedImage = QImage(fullRes.data, fullRes.cols, fullRes.rows,
+                                             static_cast<int>(fullRes.step), QImage::Format_ARGB32)
+                                             .convertToFormat(QImage::Format_ARGB32_Premultiplied);
+                } else {
+                    const int pad = (m_edgeSoftening > 0) ? ((3 + m_edgeSoftening * 4) / 2 + (2 + m_edgeSoftening) + 2) : 0;
+                    const QRect padded = clamped.adjusted(-pad, -pad, pad, pad).intersected(fullBounds);
+                    cv::Mat roiIn = cur(cv::Rect(padded.x(), padded.y(), padded.width(), padded.height()));
+                    cv::Mat roiOut = m_processor->applySoftening(roiIn, m_edgeSoftening);
+
+                    const int ox = clamped.x() - padded.x();
+                    const int oy = clamped.y() - padded.y();
+                    uchar* dstBase = m_softenedImage.bits();
+                    const int dstStride = m_softenedImage.bytesPerLine();
+                    for (int dy = 0; dy < clamped.height(); ++dy) {
+                        const cv::Vec4b* src = roiOut.ptr<cv::Vec4b>(oy + dy) + ox;
+                        uint32_t* dst = reinterpret_cast<uint32_t*>(dstBase + static_cast<size_t>(clamped.y() + dy) * dstStride) + clamped.x();
+                        for (int dx = 0; dx < clamped.width(); ++dx) {
+                            const uint32_t a = src[dx][3];
+                            if (a == 255u) {
+                                dst[dx] = 0xFF000000u | (static_cast<uint32_t>(src[dx][2]) << 16)
+                                        | (static_cast<uint32_t>(src[dx][1]) << 8) | static_cast<uint32_t>(src[dx][0]);
+                            } else if (a == 0u) {
+                                dst[dx] = 0u;
+                            } else {
+                                const uint32_t r = (static_cast<uint32_t>(src[dx][2]) * a + 127u) / 255u;
+                                const uint32_t g = (static_cast<uint32_t>(src[dx][1]) * a + 127u) / 255u;
+                                const uint32_t b = (static_cast<uint32_t>(src[dx][0]) * a + 127u) / 255u;
+                                dst[dx] = (a << 24) | (r << 16) | (g << 8) | b;
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     QRect screenRect = imageRectToScreen(imageRect);
@@ -921,7 +1032,7 @@ void CanvasWidget::drawImage(QPainter& painter, const QRect& clipRect) {
         srcScale = static_cast<double>(m_displayMip4.width()) / std::max(1, m_displayImage.width());
     } else if (m_bgType == Infrared && !m_infraredImage.isNull()) {
         imgToDraw = &m_infraredImage;
-    } else if (!m_isDrawing && m_edgeSoftening != 0 && !m_softenedImage.isNull()) {
+    } else if (m_edgeSoftening != 0 && !m_softenedImage.isNull()) {
         imgToDraw = &m_softenedImage;
     }
 

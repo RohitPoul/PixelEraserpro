@@ -64,6 +64,7 @@ private slots:
     void toggleCompareOriginal();
     void toggleInfraredMode();
     void cleanInfraredDust();
+    void applyEdgeSoftening();
     void toggleSidebar();
     void toggleMaximizeRestore();
     void togglePauseActiveJob();
@@ -156,6 +157,7 @@ private:
     GlassSliderControl* m_toleranceSlider = nullptr;
     GlassSliderControl* m_brushSizeSlider = nullptr;
     GlassSliderControl* m_softeningSlider = nullptr;
+    GlassButton* m_applyEdgeBtn = nullptr;
     GlassSliderControl* m_compareOpacitySlider = nullptr;
     GlassSliderControl* m_lastActiveSlider = nullptr;
     GlassToggleSwitch* m_compareSwitch = nullptr;

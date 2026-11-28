@@ -702,6 +702,13 @@ void MainWindow::setupStudioLayout() {
     lay->addWidget(m_brushSizeSlider);
     lay->addWidget(m_softeningSlider);
 
+    m_applyEdgeBtn = new GlassButton("Apply Edge to Mask", GlassButton::Primary);
+    m_applyEdgeBtn->setFixedHeight(30);
+    m_applyEdgeBtn->setToolTip("Bake current Edge Softening / Sharpening directly into the mask (Undoable with Ctrl+Z)");
+    m_applyEdgeBtn->setVisible(false);
+    connect(m_applyEdgeBtn, &QPushButton::clicked, this, &MainWindow::applyEdgeSoftening);
+    lay->addWidget(m_applyEdgeBtn);
+
     lay->addWidget(makeGlassDivider(false));
 
     // 3) PREVIEW BACKGROUND / CANVAS SURFACE (Whole-Canvas: Dark | White | Black | Infrared Dust Scan)
@@ -1258,6 +1265,25 @@ void MainWindow::cleanInfraredDust() {
     }
 }
 
+void MainWindow::applyEdgeSoftening() {
+    if (!m_processor || !m_processor->hasImage() || !m_canvas) return;
+    if (m_activeJob != JobNone || m_workerRunning) {
+        showToast("Busy with active task, please wait a moment", 2000);
+        return;
+    }
+    const int prevLevel = m_softeningSlider->value();
+    if (prevLevel == 0) return;
+
+    if (m_canvas->applyEdgeSofteningToMask()) {
+        m_softeningSlider->setValue(0, false);
+        if (m_applyEdgeBtn) m_applyEdgeBtn->setVisible(false);
+        updateQueueUI();
+        updateStatusBar();
+        showToast(QString("Applied Edge %1%2 directly to mask (Ctrl+Z to undo)")
+            .arg(prevLevel > 0 ? "+" : "").arg(prevLevel), 2800);
+    }
+}
+
 void MainWindow::showToast(const QString& message, int durationMs) {
     m_toastText = message;
     updateStatusBar();
@@ -1345,6 +1371,14 @@ void MainWindow::connectSignals() {
     connect(m_softeningSlider, &GlassSliderControl::valueChanged, this, [this](int v) {
         m_lastActiveSlider = m_softeningSlider;
         m_canvas->setEdgeSoftening(v);
+        if (m_applyEdgeBtn) {
+            m_applyEdgeBtn->setVisible(v != 0);
+            if (v < 0) {
+                m_applyEdgeBtn->setText(QString("Apply Sharpen (%1) to Mask").arg(v));
+            } else if (v > 0) {
+                m_applyEdgeBtn->setText(QString("Apply Soften (+%1) to Mask").arg(v));
+            }
+        }
         if (v > 0) {
             showToast(QString("Edge softening: +%1 (anti-alias)").arg(v), 1500);
         } else if (v < 0) {
