@@ -1275,6 +1275,9 @@ void MainWindow::applyEdgeSoftening() {
     if (prevLevel == 0) return;
 
     if (m_canvas->applyEdgeSofteningToMask()) {
+        if (m_currentQueueIndex >= 0 && m_currentQueueIndex < m_imageQueue.size()) {
+            m_imageQueue[m_currentQueueIndex].edgeSoftening = 0;
+        }
         m_softeningSlider->setValue(0, false);
         if (m_applyEdgeBtn) m_applyEdgeBtn->setVisible(false);
         updateQueueUI();
@@ -1371,6 +1374,9 @@ void MainWindow::connectSignals() {
     connect(m_softeningSlider, &GlassSliderControl::valueChanged, this, [this](int v) {
         m_lastActiveSlider = m_softeningSlider;
         m_canvas->setEdgeSoftening(v);
+        if (m_currentQueueIndex >= 0 && m_currentQueueIndex < m_imageQueue.size()) {
+            m_imageQueue[m_currentQueueIndex].edgeSoftening = v;
+        }
         if (m_applyEdgeBtn) {
             m_applyEdgeBtn->setVisible(v != 0);
             if (v < 0) {
@@ -1379,6 +1385,7 @@ void MainWindow::connectSignals() {
                 m_applyEdgeBtn->setText(QString("Apply Soften (+%1) to Mask").arg(v));
             }
         }
+        updateQueueUI();
         if (v > 0) {
             showToast(QString("Edge softening: +%1 (anti-alias)").arg(v), 1500);
         } else if (v < 0) {
@@ -1452,9 +1459,27 @@ void MainWindow::dropEvent(QDropEvent* event) {
     }
 }
 
+void MainWindow::applyEdgeSofteningUI(int level) {
+    if (m_softeningSlider) {
+        m_softeningSlider->setValue(level, false);
+    }
+    if (m_applyEdgeBtn) {
+        m_applyEdgeBtn->setVisible(level != 0);
+        if (level < 0) {
+            m_applyEdgeBtn->setText(QString("Apply Sharpen (%1) to Mask").arg(level));
+        } else if (level > 0) {
+            m_applyEdgeBtn->setText(QString("Apply Soften (+%1) to Mask").arg(level));
+        }
+    }
+    if (m_canvas) {
+        m_canvas->setEdgeSoftening(level);
+    }
+}
+
 void MainWindow::clearCanvasOnly() {
     m_processor->clear();
     m_historyManager->clear();
+    applyEdgeSofteningUI(0);
     m_canvas->updateDisplay();
     m_currentFilePath.clear();
     m_titleFileLabel->setVisible(false);
@@ -1487,7 +1512,8 @@ void MainWindow::updateQueueUI() {
         for (int i = 0; i < count; ++i) {
             const ImageQueueItem& item = m_imageQueue[i];
             const bool isActive = (i == m_currentQueueIndex);
-            const bool dirty = item.hasUnsavedEdits || (isActive && m_historyManager && m_historyManager->canUndo());
+            const bool dirty = item.hasUnsavedEdits || item.edgeSoftening != 0 ||
+                               (isActive && m_historyManager && m_historyManager->canUndo());
             const QString label = QString("%1. %2%3")
                 .arg(i + 1)
                 .arg(QFileInfo(item.sourcePath).fileName())
@@ -1605,7 +1631,16 @@ void MainWindow::switchToQueueIndex(int targetIndex) {
         return;
     }
 
-    // If current image has unsaved edits, offload it to a temp PNG on disk before freeing RAM
+    // Persist per-image Edge Softening setting before switching away
+    if (m_currentQueueIndex >= 0 && m_currentQueueIndex < m_imageQueue.size()) {
+        ImageQueueItem& curItem = m_imageQueue[m_currentQueueIndex];
+        curItem.edgeSoftening = m_softeningSlider ? m_softeningSlider->value() : 0;
+        if (curItem.edgeSoftening != 0) {
+            curItem.hasUnsavedEdits = true;
+        }
+    }
+
+    // If current image has unsaved pixel edits, offload it to a temp PNG on disk before freeing RAM
     if (m_currentQueueIndex >= 0 && m_currentQueueIndex < m_imageQueue.size() &&
         m_processor->hasImage() && m_historyManager->canUndo()) {
         ImageQueueItem& curItem = m_imageQueue[m_currentQueueIndex];
@@ -1690,6 +1725,17 @@ void MainWindow::loadImageFile(const QString& path) {
 
             m_currentFilePath = displaySourcePath;
             m_historyManager->saveInitialState(initAlpha);
+            const int savedSoft = (m_currentQueueIndex >= 0 && m_currentQueueIndex < m_imageQueue.size())
+                ? m_imageQueue[m_currentQueueIndex].edgeSoftening
+                : 0;
+            // Apply per-image setting (0 for brand-new untouched images, saved value for worked-on images)
+            if (m_softeningSlider) m_softeningSlider->setValue(savedSoft, false);
+            if (m_applyEdgeBtn) {
+                m_applyEdgeBtn->setVisible(savedSoft != 0);
+                if (savedSoft < 0) m_applyEdgeBtn->setText(QString("Apply Sharpen (%1) to Mask").arg(savedSoft));
+                else if (savedSoft > 0) m_applyEdgeBtn->setText(QString("Apply Soften (+%1) to Mask").arg(savedSoft));
+            }
+            m_canvas->setEdgeSoftening(savedSoft);
             m_canvas->setLoadedCaches(disp, mip4);
             m_canvas->fitToScreen();
             updateQueueUI();
@@ -1932,6 +1978,7 @@ void MainWindow::saveAllEditedImages() {
         quint64 itemId = 0;
         QString sourcePath;
         QString tempEditPath;
+        int edgeSoftening = 0;
         bool isActive = false;
     };
 
@@ -1940,11 +1987,13 @@ void MainWindow::saveAllEditedImages() {
         const ImageQueueItem& item = m_imageQueue[i];
         const bool isActive = (i == m_currentQueueIndex);
         if (isActive) {
-            if (m_processor->hasImage() && (m_historyManager->canUndo() || item.hasUnsavedEdits)) {
-                tasks.append({item.id, item.sourcePath, item.tempEditPath, true});
+            const int curSoft = m_softeningSlider ? m_softeningSlider->value() : 0;
+            if (m_processor->hasImage() && (m_historyManager->canUndo() || item.hasUnsavedEdits || curSoft != 0)) {
+                tasks.append({item.id, item.sourcePath, item.tempEditPath, curSoft, true});
             }
-        } else if (item.hasUnsavedEdits && !item.tempEditPath.isEmpty() && QFile::exists(item.tempEditPath)) {
-            tasks.append({item.id, item.sourcePath, item.tempEditPath, false});
+        } else if ((item.hasUnsavedEdits && !item.tempEditPath.isEmpty() && QFile::exists(item.tempEditPath)) ||
+                   item.edgeSoftening != 0) {
+            tasks.append({item.id, item.sourcePath, item.tempEditPath, item.edgeSoftening, false});
         }
     }
 
@@ -1968,7 +2017,6 @@ void MainWindow::saveAllEditedImages() {
 
     const bool overwriteOriginals = (choice == 2);
     const ExportSettings exportCfg = SettingsDialog::loadSettings();
-    const int softening = m_softeningSlider->value();
 
     cv::Mat activeCurSnap;
     cv::Mat activeOrigSnap;
@@ -2020,7 +2068,7 @@ void MainWindow::saveAllEditedImages() {
         }
     });
 
-    watcher->setFuture(QtConcurrent::run([this, tasks, activeCurSnap, activeOrigSnap, overwriteOriginals, exportCfg, softening]() -> SyncResult {
+    watcher->setFuture(QtConcurrent::run([this, tasks, activeCurSnap, activeOrigSnap, overwriteOriginals, exportCfg]() -> SyncResult {
         SyncResult res;
         const int total = static_cast<int>(tasks.size());
         for (int i = 0; i < total; ++i) {
@@ -2038,17 +2086,19 @@ void MainWindow::saveAllEditedImages() {
 
             bool ok = false;
             if (t.isActive) {
-                ok = ImageProcessor::exportImageData(activeCurSnap, activeOrigSnap, destPath, softening);
+                ok = ImageProcessor::exportImageData(activeCurSnap, activeOrigSnap, destPath, t.edgeSoftening);
             } else {
+                const bool hasTemp = !t.tempEditPath.isEmpty() && QFile::exists(t.tempEditPath);
+                const QString readPath = hasTemp ? t.tempEditPath : t.sourcePath;
                 const QString ext = QFileInfo(destPath).suffix().toLower();
-                if (ext == "png" && softening == 0) {
+                if (hasTemp && ext == "png" && t.edgeSoftening == 0) {
                     // Ultra-fast direct file copy: tempEditPath is already a lossless Self-Remembering RGBA PNG!
                     QFile::remove(destPath);
                     ok = QFile::copy(t.tempEditPath, destPath);
                 } else {
-                    ImageProcessor::LoadedImageData decoded = ImageProcessor::decodeImageFile(t.tempEditPath, false);
+                    ImageProcessor::LoadedImageData decoded = ImageProcessor::decodeImageFile(readPath, false);
                     if (decoded.ok) {
-                        ok = ImageProcessor::exportImageData(decoded.currentImage, decoded.originalImage, destPath, softening);
+                        ok = ImageProcessor::exportImageData(decoded.currentImage, decoded.originalImage, destPath, t.edgeSoftening);
                     }
                 }
             }

@@ -98,6 +98,7 @@ private:
         QString sourcePath;
         QString tempEditPath; // Only written to disk when switching away from a modified image
         bool hasUnsavedEdits = false;
+        int edgeSoftening = 0; // Per-image Edge Softening / De-Aliasing (-5..+5); 0 for untouched images
     };
 
     void applyNativeWindowStyle();
@@ -112,6 +113,7 @@ private:
     void loadQueueItemNow(int index);
     void removeQueueIndex(int index, bool askConfirm);
     void clearCanvasOnly();
+    void applyEdgeSofteningUI(int level);
     void updateQueueUI();
     bool hasAnyUnsavedEdits() const;
     bool confirmSaveBeforeClose();

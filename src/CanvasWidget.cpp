@@ -593,15 +593,21 @@ int CanvasWidget::cleanInfraredDustPixels() {
     cv::Mat& cur = m_processor->getCurrentImage();
     if (cur.empty() || cur.channels() != 4) return 0;
 
-    const int H = cur.rows;
-    const int W = cur.cols;
+    // Evaluate dust on the EXACT effective image currently shown in Infrared
+    // (including active Edge Softening / De-Aliasing -5..+5 so old raw alpha never leaks in!)
+    const cv::Mat effective = (m_edgeSoftening != 0)
+        ? m_processor->applySoftening(cur, m_edgeSoftening)
+        : cur;
+
+    const int H = effective.rows;
+    const int W = effective.cols;
 
     // Use cached dust mask if valid; otherwise run the exact same connected-component pass synchronously
     cv::Mat dustMask = m_irDustMask;
     if (dustMask.empty() || dustMask.rows != H || dustMask.cols != W) {
         cv::Mat nonZeroMask(H, W, CV_8UC1);
         for (int y = 0; y < H; ++y) {
-            const cv::Vec4b* src = cur.ptr<cv::Vec4b>(y);
+            const cv::Vec4b* src = effective.ptr<cv::Vec4b>(y);
             uchar* nzRow = nonZeroMask.ptr<uchar>(y);
             for (int x = 0; x < W; ++x) {
                 nzRow[x] = (src[x][3] > 0) ? 255 : 0;
@@ -634,13 +640,13 @@ int CanvasWidget::cleanInfraredDustPixels() {
         }
     }
 
-    // Count first so we don't push an empty undo state if image is already 100% clean
+    // Count first against effective alpha so we don't push an empty undo state if already 100% clean
     int removedCount = 0;
     for (int y = 0; y < H; ++y) {
-        const cv::Vec4b* row = cur.ptr<cv::Vec4b>(y);
+        const cv::Vec4b* effRow = effective.ptr<cv::Vec4b>(y);
         const uchar* dRow = dustMask.ptr<uchar>(y);
         for (int x = 0; x < W; ++x) {
-            const uchar a = row[x][3];
+            const uchar a = effRow[x][3];
             if (a > 0 && (dRow[x] != 0 || a <= 230)) {
                 ++removedCount;
             }
@@ -652,14 +658,15 @@ int CanvasWidget::cleanInfraredDustPixels() {
         m_historyManager->saveStateBeforeChange();
     }
 
-    // Remove ONLY the exact infrared-highlighted pixels (neon pink detached specks + glowing orange/yellow a<=230 dust)
+    // Remove ONLY the exact pixels highlighted in Infrared on the effective image
     for (int y = 0; y < H; ++y) {
-        cv::Vec4b* row = cur.ptr<cv::Vec4b>(y);
+        cv::Vec4b* curRow = cur.ptr<cv::Vec4b>(y);
+        const cv::Vec4b* effRow = effective.ptr<cv::Vec4b>(y);
         const uchar* dRow = dustMask.ptr<uchar>(y);
         for (int x = 0; x < W; ++x) {
-            const uchar a = row[x][3];
+            const uchar a = effRow[x][3];
             if (a > 0 && (dRow[x] != 0 || a <= 230)) {
-                row[x][3] = 0;
+                curRow[x][3] = 0;
             }
         }
     }
