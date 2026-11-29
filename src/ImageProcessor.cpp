@@ -326,11 +326,11 @@ ImageProcessor::MaskApplyStatus ImageProcessor::applyExternalMask(const QString&
     return status;
 }
 
-bool ImageProcessor::isPixelTransparent(int x, int y) const {
+bool ImageProcessor::isPixelTransparent(int x, int y, int edgeSoftening) const {
     if (m_currentImage.empty() || x < 0 || x >= m_currentImage.cols || y < 0 || y >= m_currentImage.rows) {
         return true;
     }
-    return m_currentImage.ptr<cv::Vec4b>(y)[x][3] == 0;
+    return m_currentImage.ptr<cv::Vec4b>(y)[x][3] < minVisibleAlphaForSoftening(edgeSoftening);
 }
 
 QImage ImageProcessor::getDisplayImage() const {
@@ -431,14 +431,22 @@ QImage ImageProcessor::matToQImage(const cv::Mat& mat) const {
     return QImage();
 }
 
+uchar ImageProcessor::minVisibleAlphaForSoftening(int edgeSoftening) {
+    if (edgeSoftening >= 0) return 1;
+    static constexpr uchar kMinVis[6] = { 1, 26, 56, 86, 111, 128 };
+    const int k = std::clamp(-edgeSoftening, 1, 5);
+    return kMinVis[k];
+}
+
 // Smart color matching using LAB color space - perceptually accurate & viewport-scoped memory
-void ImageProcessor::autoColorRemove(int x, int y, int tolerance, const QRect& viewportBounds, QRect* outDirtyRect) {
+void ImageProcessor::autoColorRemove(int x, int y, int tolerance, const QRect& viewportBounds, QRect* outDirtyRect, int edgeSoftening) {
     if (outDirtyRect) *outDirtyRect = QRect();
     if (m_currentImage.empty()) return;
     if (x < 0 || x >= m_currentImage.cols || y < 0 || y >= m_currentImage.rows) return;
 
+    const uchar minVisibleAlpha = minVisibleAlphaForSoftening(edgeSoftening);
     cv::Vec4b seedBGRA = m_currentImage.ptr<cv::Vec4b>(y)[x];
-    if (seedBGRA[3] == 0) return;
+    if (seedBGRA[3] < minVisibleAlpha) return;
 
     // Build LAB cache lazily on first Auto Color click
     if (m_labImage.empty() || m_labImage.rows != m_currentImage.rows || m_labImage.cols != m_currentImage.cols) {
@@ -486,7 +494,7 @@ void ImageProcessor::autoColorRemove(int x, int y, int tolerance, const QRect& v
 
         cv::Vec4b* curRow = reinterpret_cast<cv::Vec4b*>(curBase + static_cast<size_t>(pt.y) * curStep);
         cv::Vec4b& pixel = curRow[pt.x];
-        if (pixel[3] == 0) continue;
+        if (pixel[3] < minVisibleAlpha) continue;
 
         const cv::Vec3b* labRow = reinterpret_cast<const cv::Vec3b*>(labBase + static_cast<size_t>(pt.y) * labStep);
         const cv::Vec3b& pixelLab = labRow[pt.x];

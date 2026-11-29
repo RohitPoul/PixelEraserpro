@@ -1137,7 +1137,7 @@ void CanvasWidget::mousePressEvent(QMouseEvent* event) {
         const QRect imgBounds(0, 0, imgW, imgH);
 
         if (m_toolManager->currentTool() == ToolManager::AutoColor) {
-            if (!imgBounds.contains(imagePos) || m_processor->isPixelTransparent(imagePos.x(), imagePos.y())) {
+            if (!imgBounds.contains(imagePos) || m_processor->isPixelTransparent(imagePos.x(), imagePos.y(), m_edgeSoftening)) {
                 return;
             }
 
@@ -1413,7 +1413,7 @@ QRect CanvasWidget::handleAutoColorTool(const QPoint& imagePos) {
     QRect visibleRect = getVisibleImageRect();
     QRect dirtyRect;
     m_processor->autoColorRemove(imagePos.x(), imagePos.y(),
-        m_toolManager->tolerance(), visibleRect, &dirtyRect);
+        m_toolManager->tolerance(), visibleRect, &dirtyRect, m_edgeSoftening);
     return dirtyRect;
 }
 

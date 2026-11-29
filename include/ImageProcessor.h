@@ -61,7 +61,8 @@ public:
     int getWidth() const { return m_currentImage.cols; }
     int getHeight() const { return m_currentImage.rows; }
     bool hasImage() const { return !m_currentImage.empty(); }
-    bool isPixelTransparent(int x, int y) const;
+    bool isPixelTransparent(int x, int y, int edgeSoftening = 0) const;
+    static uchar minVisibleAlphaForSoftening(int edgeSoftening);
     
     // Image operations
     void resize(int newWidth, int newHeight);
@@ -69,7 +70,7 @@ public:
     void clear();
 
     // Tools - viewport bounded
-    void autoColorRemove(int x, int y, int tolerance, const QRect& viewportBounds, QRect* outDirtyRect = nullptr);
+    void autoColorRemove(int x, int y, int tolerance, const QRect& viewportBounds, QRect* outDirtyRect = nullptr, int edgeSoftening = 0);
     void eraseWithBrush(int x, int y, int radius, float hardness = 0.8f);
     void eraseAlongPath(const QPoint& start, const QPoint& end, int radius, float hardness = 0.8f);
     void repairWithBrush(int x, int y, int radius);
