@@ -473,6 +473,7 @@ void ImageProcessor::autoColorRemove(int x, int y, int tolerance, const QRect& v
     queue.push_back(cv::Point(x, y));
 
     size_t queuePos = 0;
+    const bool matchAnyColor = (tolerance >= 255);
     const float maxDeltaE = static_cast<float>(tolerance);
     const float maxDeltaESq = maxDeltaE * maxDeltaE;
 
@@ -496,15 +497,17 @@ void ImageProcessor::autoColorRemove(int x, int y, int tolerance, const QRect& v
         cv::Vec4b& pixel = curRow[pt.x];
         if (pixel[3] < minVisibleAlpha) continue;
 
-        const cv::Vec3b* labRow = reinterpret_cast<const cv::Vec3b*>(labBase + static_cast<size_t>(pt.y) * labStep);
-        const cv::Vec3b& pixelLab = labRow[pt.x];
+        if (!matchAnyColor) {
+            const cv::Vec3b* labRow = reinterpret_cast<const cv::Vec3b*>(labBase + static_cast<size_t>(pt.y) * labStep);
+            const cv::Vec3b& pixelLab = labRow[pt.x];
 
-        const float dL = static_cast<float>(pixelLab[0]) - seedL;
-        const float da = static_cast<float>(pixelLab[1]) - seedA;
-        const float db = static_cast<float>(pixelLab[2]) - seedB;
-        const float deltaESq = dL * dL + da * da + db * db;
+            const float dL = static_cast<float>(pixelLab[0]) - seedL;
+            const float da = static_cast<float>(pixelLab[1]) - seedA;
+            const float db = static_cast<float>(pixelLab[2]) - seedB;
+            const float deltaESq = dL * dL + da * da + db * db;
 
-        if (deltaESq > maxDeltaESq) continue;
+            if (deltaESq > maxDeltaESq) continue;
+        }
 
         pixel[3] = 0;
         if (pt.x < modMinX) modMinX = pt.x;
