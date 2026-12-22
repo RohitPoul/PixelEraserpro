@@ -138,6 +138,7 @@ private:
     // Docked Liquid Glass Studio Chrome (Siblings of CanvasWidget = ZERO canvas overdraw!)
     GlassPanel* m_topChromeBar = nullptr;
     GlassPanel* m_sidebarPanel = nullptr;
+    GlassPanel* m_queueDockPanel = nullptr;
     GlassPanel* m_statusBarPanel = nullptr;
     GlassPanel* m_progressOverlay = nullptr; // Temporary overlay ONLY during AI jobs
 
@@ -151,6 +152,7 @@ private:
     GlassButton* m_undoBtn = nullptr;
     GlassButton* m_redoBtn = nullptr;
     GlassButton* m_panelToggleBtn = nullptr;
+    GlassButton* m_queueToggleBtn = nullptr;
     GlassButton* m_winMaxBtn = nullptr;
     QLabel* m_zoomLabel = nullptr;
 
@@ -210,6 +212,7 @@ private:
 
     bool m_isComparing = false;
     bool m_sidebarVisible = true;
+    bool m_queuePanelUserVisible = true;
     int m_lastNonInfraredBg = 0;
     QString m_currentFilePath;
     QVector<ImageQueueItem> m_imageQueue;

@@ -573,12 +573,30 @@ void MainWindow::setupStudioLayout() {
     upscaleBtn->setToolTip("Real-ESRGAN AI Upscaler (Ctrl+Alt+U)");
     connect(upscaleBtn, &QPushButton::clicked, this, &MainWindow::upscaleImage);
 
+    GlassButton* resizeBtn = new GlassButton("Resize", GlassButton::Ghost);
+    resizeBtn->setIconName("resize");
+    resizeBtn->setToolTip("Resize Canvas — Lanczos4 Resampling (Ctrl+Alt+R)");
+    connect(resizeBtn, &QPushButton::clicked, this, &MainWindow::resizeImage);
+
     m_panelToggleBtn = new GlassButton("Panel", GlassButton::Ghost);
     m_panelToggleBtn->setIconName("sidebar");
     m_panelToggleBtn->setCheckable(true);
     m_panelToggleBtn->setChecked(true);
     m_panelToggleBtn->setToolTip("Toggle Left Tools Panel (Tab)");
     connect(m_panelToggleBtn, &QPushButton::clicked, this, &MainWindow::toggleSidebar);
+
+    m_queueToggleBtn = new GlassButton("Queue", GlassButton::Ghost);
+    m_queueToggleBtn->setIconName("sidebar");
+    m_queueToggleBtn->setCheckable(true);
+    m_queueToggleBtn->setChecked(true);
+    m_queueToggleBtn->setVisible(false);
+    m_queueToggleBtn->setToolTip("Toggle Right Image Queue Panel");
+    connect(m_queueToggleBtn, &QPushButton::clicked, this, [this](bool checked) {
+        m_queuePanelUserVisible = checked;
+        if (m_queueDockPanel) {
+            m_queueDockPanel->setVisible(checked && m_imageQueue.size() > 1);
+        }
+    });
 
     GlassButton* settingsBtn = new GlassButton("", GlassButton::IconCircle);
     settingsBtn->setIconName("settings");
@@ -628,7 +646,9 @@ void MainWindow::setupStudioLayout() {
     topLay->addWidget(aiRemoverBtn);
     topLay->addWidget(applyMaskBtn);
     topLay->addWidget(upscaleBtn);
+    topLay->addWidget(resizeBtn);
     topLay->addWidget(m_panelToggleBtn);
+    topLay->addWidget(m_queueToggleBtn);
     topLay->addWidget(settingsBtn);
     topLay->addStretch(1);
     topLay->addWidget(winMinBtn);
@@ -774,51 +794,52 @@ void MainWindow::setupStudioLayout() {
 
     GlassThemePicker* themePicker = new GlassThemePicker();
     lay->addWidget(themePicker);
+    lay->addStretch(1);
 
-    lay->addWidget(makeGlassDivider(false));
+    scrollArea->setWidget(sideBody);
+    sideOuter->addWidget(scrollArea);
 
-    // 6) AI STUDIO
-    lay->addWidget(makeSectionTag("AI STUDIO"));
+    // Smooth sidebar collapse/expand animation
+    m_sidebarAnim = new QVariantAnimation(this);
+    m_sidebarAnim->setDuration(220);
+    m_sidebarAnim->setEasingCurve(QEasingCurve::OutCubic);
+    connect(m_sidebarAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant& val) {
+        int w = val.toInt();
+        m_sidebarPanel->setFixedWidth(w);
+        m_sidebarPanel->setVisible(w > 2);
+    });
 
-    GlassActionRow* rowRemover = new GlassActionRow("sparkle", "G4 AI Remover", "1024 / 1536 / 2048px SmartEdge", true);
-    connect(rowRemover, &QPushButton::clicked, this, &MainWindow::openRemover);
+    // Unobstructed Full-Viewport CanvasWidget
+    m_canvas = new CanvasWidget(root);
+    m_canvas->setImageProcessor(m_processor);
+    m_canvas->setToolManager(m_toolManager);
+    m_canvas->setHistoryManager(m_historyManager);
 
-    GlassActionRow* rowMask = new GlassActionRow("mask", "Apply Mask / Cutout", "From Mask or Transparent PNG", true);
-    connect(rowMask, &QPushButton::clicked, this, &MainWindow::applyMaskFromFile);
+    // Dedicated Right-Side Docked Liquid Glass Queue Panel (auto-appears for 2+ images, zero left-panel scrolling!)
+    m_queueDockPanel = new GlassPanel(root);
+    m_queueDockPanel->setCornerRadius(0.0);
+    m_queueDockPanel->setElevated(false);
+    m_queueDockPanel->setFixedWidth(232);
+    m_queueDockPanel->setVisible(false);
+    m_queueSection = m_queueDockPanel;
 
-    GlassActionRow* rowUpscale = new GlassActionRow("upscale", "AI Upscaler", "Real-ESRGAN 2× & 4×", true);
-    connect(rowUpscale, &QPushButton::clicked, this, &MainWindow::upscaleImage);
-
-    GlassActionRow* rowResize = new GlassActionRow("resize", "Resize Canvas", "Lanczos4 Resampling", true);
-    connect(rowResize, &QPushButton::clicked, this, &MainWindow::resizeImage);
-
-    lay->addWidget(rowRemover);
-    lay->addWidget(rowMask);
-    lay->addWidget(rowUpscale);
-    lay->addWidget(rowResize);
-
-    // 7) PATH-ONLY IMAGE QUEUE (Zero RAM thumbnails — only active image decoded in memory!)
-    m_queueSection = new QWidget();
-    m_queueSection->setStyleSheet("background: transparent;");
-    m_queueSection->setVisible(false);
-    QVBoxLayout* qSecLay = new QVBoxLayout(m_queueSection);
-    qSecLay->setContentsMargins(0, 4, 0, 0);
-    qSecLay->setSpacing(6);
-    qSecLay->addWidget(makeGlassDivider(false));
+    QVBoxLayout* qSecLay = new QVBoxLayout(m_queueDockPanel);
+    qSecLay->setContentsMargins(10, 12, 10, 12);
+    qSecLay->setSpacing(8);
 
     QHBoxLayout* qHdr = new QHBoxLayout();
-    qHdr->setContentsMargins(0, 2, 0, 0);
+    qHdr->setContentsMargins(2, 0, 2, 0);
     qHdr->setSpacing(5);
-    m_queueHeaderLabel = makeSectionTag("IMAGE QUEUE (0)");
+    m_queueHeaderLabel = makeSectionTag("QUEUE (0)");
 
     GlassButton* qSyncBtn = new GlassButton("Sync", GlassButton::Primary);
     qSyncBtn->setIconName("sync");
-    qSyncBtn->setFixedHeight(22);
+    qSyncBtn->setFixedHeight(24);
     qSyncBtn->setToolTip("Sync / Save All Edited Images in Queue (Ctrl+Shift+S)");
     connect(qSyncBtn, &QPushButton::clicked, this, &MainWindow::saveAllEditedImages);
 
     GlassButton* qClearBtn = new GlassButton("Clear", GlassButton::Ghost);
-    qClearBtn->setFixedHeight(22);
+    qClearBtn->setFixedHeight(24);
     qClearBtn->setToolTip("Remove All Images from Queue");
     connect(qClearBtn, &QPushButton::clicked, this, &MainWindow::removeAllImages);
 
@@ -827,19 +848,19 @@ void MainWindow::setupStudioLayout() {
     qHdr->addWidget(qSyncBtn);
     qHdr->addWidget(qClearBtn);
     qSecLay->addLayout(qHdr);
+    qSecLay->addWidget(makeGlassDivider(false));
 
     m_queueList = new QListWidget();
-    m_queueList->setFixedHeight(168);
     m_queueList->setFocusPolicy(Qt::NoFocus);
     m_queueList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_queueList->setTextElideMode(Qt::ElideMiddle);
     m_queueList->setContextMenuPolicy(Qt::CustomContextMenu);
     m_queueList->setStyleSheet(
         "QListWidget { "
-        "  background-color: rgba(14, 16, 20, 175); border: 1px solid rgba(255, 255, 255, 28); "
+        "  background-color: rgba(14, 16, 20, 165); border: 1px solid rgba(255, 255, 255, 26); "
         "  border-radius: 12px; padding: 4px; color: #cfd5e0; font-size: 11px; font-weight: 600; "
         "}"
-        "QListWidget::item { padding: 5px 8px; border-radius: 7px; }"
+        "QListWidget::item { padding: 4px 6px; border-radius: 7px; }"
         "QListWidget::item:hover { background-color: rgba(255, 255, 255, 18); }"
         "QListWidget::item:selected { background-color: rgba(255, 255, 255, 36); color: #ffffff; }"
     );
@@ -868,32 +889,11 @@ void MainWindow::setupStudioLayout() {
         ctx.addAction("Remove All Images", this, &MainWindow::removeAllImages);
         ctx.exec(m_queueList->viewport()->mapToGlobal(pos));
     });
-    qSecLay->addWidget(m_queueList);
-
-    lay->addWidget(m_queueSection);
-    lay->addStretch(1);
-
-    scrollArea->setWidget(sideBody);
-    sideOuter->addWidget(scrollArea);
-
-    // Smooth sidebar collapse/expand animation
-    m_sidebarAnim = new QVariantAnimation(this);
-    m_sidebarAnim->setDuration(220);
-    m_sidebarAnim->setEasingCurve(QEasingCurve::OutCubic);
-    connect(m_sidebarAnim, &QVariantAnimation::valueChanged, this, [this](const QVariant& val) {
-        int w = val.toInt();
-        m_sidebarPanel->setFixedWidth(w);
-        m_sidebarPanel->setVisible(w > 2);
-    });
-
-    // Unobstructed Full-Viewport CanvasWidget
-    m_canvas = new CanvasWidget(root);
-    m_canvas->setImageProcessor(m_processor);
-    m_canvas->setToolManager(m_toolManager);
-    m_canvas->setHistoryManager(m_historyManager);
+    qSecLay->addWidget(m_queueList, 1);
 
     workRow->addWidget(m_sidebarPanel);
     workRow->addWidget(m_canvas, 1);
+    workRow->addWidget(m_queueDockPanel);
     rootLay->addLayout(workRow, 1);
 
     // ========================================================================
@@ -1500,11 +1500,15 @@ void MainWindow::updateQueueUI() {
     if (m_prevImgBtn) m_prevImgBtn->setEnabled(m_currentQueueIndex > 0);
     if (m_nextImgBtn) m_nextImgBtn->setEnabled(m_currentQueueIndex >= 0 && m_currentQueueIndex + 1 < count);
 
+    if (m_queueToggleBtn) {
+        m_queueToggleBtn->setVisible(showMulti);
+        m_queueToggleBtn->setChecked(m_queuePanelUserVisible);
+    }
     if (m_queueSection) {
-        m_queueSection->setVisible(showMulti);
+        m_queueSection->setVisible(showMulti && m_queuePanelUserVisible);
     }
     if (m_queueHeaderLabel) {
-        m_queueHeaderLabel->setText(QString("IMAGE QUEUE (%1)").arg(count));
+        m_queueHeaderLabel->setText(QString("QUEUE (%1)").arg(count));
     }
     if (m_queueList && showMulti) {
         m_queueList->blockSignals(true);
