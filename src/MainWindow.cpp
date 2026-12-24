@@ -2225,6 +2225,9 @@ void MainWindow::upscaleImage() {
         int scale = dialog.getScale();
         cv::Mat inputImage = m_processor->getCurrentImage().clone();
 
+        if (m_remover) {
+            m_remover->unloadModel(); // Free warm G4 VRAM before Real-ESRGAN runs
+        }
         if (!m_upscaler) {
             m_upscaler = new Upscaler(this);
         }
@@ -2312,7 +2315,7 @@ void MainWindow::openRemover() {
     cv::Mat inputImage = m_processor->getCurrentImage().clone();
 
     const quint64 jobToken = beginActiveJob(
-        JobRemover, "ToonOut G4 AI Remover", "Initializing G4 neural matting engine..."
+        JobRemover, "BiRefNet-V2 G4 AI Remover", "Initializing BiRefNet-V2 neural matting engine..."
     );
 
     BackgroundRemover* remover = m_remover;
@@ -2354,7 +2357,10 @@ void MainWindow::openRemover() {
             updateStatusBar();
             showToast("G4 AI background removal complete", 3200);
         } else {
-            GlassDialog::error(this, "G4 Remover Failed", "Could not run ToonOut G4 background removal on this image.");
+            const QString errDetail = remover->lastError().isEmpty()
+                ? QStringLiteral("Could not run BiRefNet-V2 G4 background removal on this image.")
+                : remover->lastError();
+            GlassDialog::error(this, "G4 Remover Failed", errDetail);
         }
     });
 

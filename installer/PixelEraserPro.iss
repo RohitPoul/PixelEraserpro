@@ -1,5 +1,5 @@
 #define MyAppName "PixelEraser Pro"
-#define MyAppVersion "2.0.11"
+#define MyAppVersion "2.0.12"
 #define MyAppPublisher "Rohit Poul"
 #define MyAppURL "https://github.com/RohitPoul/PixelEraserpro"
 #define MyAppExeName "PixelEraserPro.exe"
