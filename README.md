@@ -1,3 +1,4 @@
+![PixelEraser Pro](resources/banner.png)
 <div align="center">
 
 # PixelEraser Pro
