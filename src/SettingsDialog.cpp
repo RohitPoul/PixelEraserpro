@@ -4,10 +4,52 @@
 #include <QHBoxLayout>
 #include <QSettings>
 #include <QFileInfo>
+#include <QDir>
+#include <QStandardPaths>
 
 namespace {
 constexpr const char* kSettingsOrg = "PixelEraserPro";
 constexpr const char* kSettingsApp = "PixelEraserPro";
+
+QString directoryKeyForRole(DirectoryRole role) {
+    switch (role) {
+        case DirectoryRole::ImportImages: return QStringLiteral("paths/lastImportImagesDir");
+        case DirectoryRole::ImportFolder: return QStringLiteral("paths/lastImportFolderDir");
+        case DirectoryRole::ApplyMask:    return QStringLiteral("paths/lastApplyMaskDir");
+        case DirectoryRole::ExportCopy:   return QStringLiteral("paths/lastExportDir");
+    }
+    return QStringLiteral("paths/lastImportImagesDir");
+}
+
+QString resolveExistingDirectory(const QString& rawPath) {
+    if (rawPath.trimmed().isEmpty()) return QString();
+
+    QFileInfo fi(rawPath);
+    QString candidate = fi.isDir() ? fi.absoluteFilePath() : fi.absolutePath();
+    if (candidate.isEmpty()) return QString();
+
+    QDir dir(candidate);
+    if (dir.exists()) return dir.absolutePath();
+
+    // If a remembered subfolder was renamed or deleted, walk up to the nearest existing parent
+    for (int i = 0; i < 6; ++i) {
+        const QString parent = QFileInfo(candidate).absolutePath();
+        if (parent.isEmpty() || parent == candidate) break;
+        candidate = parent;
+        if (QDir(candidate).exists()) {
+            return QDir(candidate).absolutePath();
+        }
+    }
+    return QString();
+}
+
+QString defaultUserDirectory() {
+    const QString pics = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
+    if (!pics.isEmpty() && QDir(pics).exists()) return QDir(pics).absolutePath();
+    const QString dl = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    if (!dl.isEmpty() && QDir(dl).exists()) return QDir(dl).absolutePath();
+    return QDir::homePath();
+}
 
 QString sanitizeFilenamePart(QString text) {
     // Strip characters disallowed in Windows/macOS/Linux filenames
@@ -42,6 +84,37 @@ void SettingsDialog::saveSettings(const ExportSettings& settings) {
     qs.setValue("export/prefix", sanitizeFilenamePart(settings.prefix));
     qs.setValue("export/suffix", sanitizeFilenamePart(settings.suffix));
     qs.setValue("export/formatMode", static_cast<int>(settings.formatMode));
+    qs.sync();
+}
+
+QString SettingsDialog::loadLastDirectory(DirectoryRole role, const QString& fallbackPath) {
+    QSettings qs(kSettingsOrg, kSettingsApp);
+    const QString saved = qs.value(directoryKeyForRole(role)).toString();
+    const QString resolvedSaved = resolveExistingDirectory(saved);
+    if (!resolvedSaved.isEmpty()) {
+        return resolvedSaved;
+    }
+
+    const QString resolvedFallback = resolveExistingDirectory(fallbackPath);
+    if (!resolvedFallback.isEmpty()) {
+        return resolvedFallback;
+    }
+
+    return defaultUserDirectory();
+}
+
+void SettingsDialog::saveLastDirectory(DirectoryRole role, const QString& fileOrDirPath) {
+    if (fileOrDirPath.trimmed().isEmpty()) return;
+
+    QFileInfo fi(fileOrDirPath);
+    QString dirPath = fi.isDir() ? fi.absoluteFilePath() : fi.absolutePath();
+    if (dirPath.isEmpty()) return;
+
+    QDir dir(dirPath);
+    if (!dir.exists()) return;
+
+    QSettings qs(kSettingsOrg, kSettingsApp);
+    qs.setValue(directoryKeyForRole(role), dir.absolutePath());
     qs.sync();
 }
 

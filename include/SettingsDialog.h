@@ -27,6 +27,13 @@ struct ExportSettings {
     FormatMode formatMode = ForcePng;
 };
 
+enum class DirectoryRole {
+    ImportImages = 0,
+    ImportFolder = 1,
+    ApplyMask = 2,
+    ExportCopy = 3
+};
+
 class SettingsDialog : public GlassModalDialog {
     Q_OBJECT
 
@@ -35,6 +42,8 @@ public:
 
     static ExportSettings loadSettings();
     static void saveSettings(const ExportSettings& settings);
+    static QString loadLastDirectory(DirectoryRole role, const QString& fallbackPath = QString());
+    static void saveLastDirectory(DirectoryRole role, const QString& fileOrDirPath);
     static QString resolveExtension(const QString& currentFilePath, ExportSettings::FormatMode formatMode);
     static QString buildExportPath(const QString& currentFilePath, const ExportSettings& settings);
     static QString buildExportPath(const QString& currentFilePath);

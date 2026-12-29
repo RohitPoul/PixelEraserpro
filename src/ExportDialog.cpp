@@ -1,5 +1,6 @@
 #include "ExportDialog.h"
 #include "ImageProcessor.h"
+#include "SettingsDialog.h"
 
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -121,14 +122,16 @@ void ExportDialog::onSofteningChanged(int level) {
 }
 
 void ExportDialog::onBrowseClicked() {
+    const QString startDir = SettingsDialog::loadLastDirectory(DirectoryRole::ExportCopy, m_pathEdit->text());
     QString filename = QFileDialog::getSaveFileName(
-        this, "Export Image", QString(), "PNG Image (*.png)"
+        this, "Export Image", startDir, "PNG Image (*.png)"
     );
 
     if (!filename.isEmpty()) {
         if (!filename.endsWith(".png", Qt::CaseInsensitive)) {
             filename += ".png";
         }
+        SettingsDialog::saveLastDirectory(DirectoryRole::ExportCopy, filename);
         m_pathEdit->setText(filename);
         m_exportPath = filename;
     }

@@ -1454,6 +1454,14 @@ void MainWindow::dropEvent(QDropEvent* event) {
         }
         const QStringList images = collectSupportedImagePaths(rawPaths);
         if (!images.isEmpty()) {
+            if (!rawPaths.isEmpty()) {
+                QFileInfo firstDrop(rawPaths.first());
+                if (firstDrop.isDir()) {
+                    SettingsDialog::saveLastDirectory(DirectoryRole::ImportFolder, firstDrop.absoluteFilePath());
+                } else {
+                    SettingsDialog::saveLastDirectory(DirectoryRole::ImportImages, firstDrop.absoluteFilePath());
+                }
+            }
             enqueueImagePaths(images, true);
         }
     }
@@ -1773,12 +1781,14 @@ void MainWindow::openFile() {
         return;
     }
 
+    const QString startDir = SettingsDialog::loadLastDirectory(DirectoryRole::ImportImages);
     const QStringList filenames = QFileDialog::getOpenFileNames(
-        this, "Open / Add Images (Multi-Select Supported)", QString(),
+        this, "Open / Add Images (Multi-Select Supported)", startDir,
         "Images (*.png *.jpg *.jpeg *.bmp *.webp *.tiff *.tif);;All Files (*.*)"
     );
 
     if (!filenames.isEmpty()) {
+        SettingsDialog::saveLastDirectory(DirectoryRole::ImportImages, filenames.first());
         const QStringList valid = collectSupportedImagePaths(filenames);
         if (!valid.isEmpty()) {
             enqueueImagePaths(valid, true);
@@ -1792,9 +1802,14 @@ void MainWindow::addImageFolder() {
         return;
     }
 
-    const QString dir = QFileDialog::getExistingDirectory(this, "Select Folder of Images");
+    const QString startDir = SettingsDialog::loadLastDirectory(
+        DirectoryRole::ImportFolder,
+        SettingsDialog::loadLastDirectory(DirectoryRole::ImportImages)
+    );
+    const QString dir = QFileDialog::getExistingDirectory(this, "Select Folder of Images", startDir);
     if (dir.isEmpty()) return;
 
+    SettingsDialog::saveLastDirectory(DirectoryRole::ImportFolder, dir);
     const QStringList images = collectSupportedImagePaths(QStringList{dir});
     if (images.isEmpty()) {
         GlassDialog::warning(this, "No Images Found", "The selected folder does not contain supported image files.", dir);
@@ -2127,11 +2142,14 @@ void MainWindow::quickExport() {
 
     const ExportSettings exportCfg = SettingsDialog::loadSettings();
     const QString targetExt = SettingsDialog::resolveExtension(m_currentFilePath, exportCfg.formatMode);
-    const QString defaultPath = SettingsDialog::buildExportPath(m_currentFilePath, exportCfg);
+    const QString builtPath = SettingsDialog::buildExportPath(m_currentFilePath, exportCfg);
+    const QString exportDir = SettingsDialog::loadLastDirectory(DirectoryRole::ExportCopy, m_currentFilePath);
+    const QString defaultPath = QDir(exportDir).filePath(QFileInfo(builtPath).fileName());
     const QString filter = SettingsDialog::buildFileDialogFilter(targetExt);
 
     QString path = QFileDialog::getSaveFileName(this, "Export Image", defaultPath, filter);
     if (!path.isEmpty()) {
+        SettingsDialog::saveLastDirectory(DirectoryRole::ExportCopy, path);
         const QString chosenExt = QFileInfo(path).suffix().toLower();
         const bool hasSupportedExt = (chosenExt == "png" || chosenExt == "webp" ||
                                       chosenExt == "jpg" || chosenExt == "jpeg" ||
@@ -2378,13 +2396,15 @@ void MainWindow::applyMaskFromFile() {
         return;
     }
 
+    const QString startDir = SettingsDialog::loadLastDirectory(DirectoryRole::ApplyMask, m_currentFilePath);
     QString maskPath = QFileDialog::getOpenFileName(
         this,
         QString("Select Mask or Transparent Image (%1 × %2)").arg(m_processor->getWidth()).arg(m_processor->getHeight()),
-        QString(),
+        startDir,
         "Mask / Transparent Images (*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff);;All Files (*.*)"
     );
     if (maskPath.isEmpty()) return;
+    SettingsDialog::saveLastDirectory(DirectoryRole::ApplyMask, maskPath);
 
     m_historyManager->saveStateBeforeChange();
     QSize maskSz;
