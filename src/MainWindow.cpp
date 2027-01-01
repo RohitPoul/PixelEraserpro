@@ -44,6 +44,7 @@
 #include <QAbstractButton>
 #include <QScreen>
 #include <QWindow>
+#include <QSettings>
 
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
@@ -247,6 +248,10 @@ void MainWindow::toggleMaximizeRestore() {
 }
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == m_canvas && event->type() == QEvent::Resize) {
+        updateProgressPosition();
+        updateCompareOverlayPosition();
+    }
     if (event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease) {
         if (isActiveWindow() && !QApplication::activeModalWidget() && !QApplication::activePopupWidget()) {
             auto* ke = static_cast<QKeyEvent*>(event);
@@ -364,6 +369,7 @@ void MainWindow::setupActions() {
 
     m_compareAction = addGlobal(QKeySequence("H"), &MainWindow::toggleCompareOriginal);
     m_compareAction->setCheckable(true);
+    addGlobal(QKeySequence("Shift+H"), &MainWindow::cycleCompareMode);
 
     addGlobal(QKeySequence("I"), &MainWindow::toggleInfraredMode);
     addGlobal(QKeySequence("Shift+I"), &MainWindow::cleanInfraredDust);
@@ -777,7 +783,7 @@ void MainWindow::setupStudioLayout() {
     cmpRow->addWidget(m_compareSwitch);
     lay->addLayout(cmpRow);
 
-    m_compareOpacitySlider = new GlassSliderControl("Compare Opacity", 0, 100, 100, "%");
+    m_compareOpacitySlider = new GlassSliderControl("Compare Opacity", 0, 100, 70, "%");
     m_compareOpacitySlider->setUseThemeToggleColor(true);
     lay->addWidget(m_compareOpacitySlider);
 
@@ -807,6 +813,7 @@ void MainWindow::setupStudioLayout() {
         int w = val.toInt();
         m_sidebarPanel->setFixedWidth(w);
         m_sidebarPanel->setVisible(w > 2);
+        updateCompareOverlayPosition();
     });
 
     // Unobstructed Full-Viewport CanvasWidget
@@ -995,6 +1002,64 @@ void MainWindow::setupStudioLayout() {
     m_progTicker = new QTimer(this);
     m_progTicker->setInterval(50); // 20Hz live bar & elapsed timer refresh
     connect(m_progTicker, &QTimer::timeout, this, &MainWindow::updateProgressTelemetry);
+
+    // Floating Top-Center Liquid Glass Compare Mode Pill (appears ONLY when Compare Original [H] is ON)
+    m_compareOverlay = new GlassPanel(m_canvas);
+    m_compareOverlay->setCornerRadius(21.0);
+    m_compareOverlay->setAccentGlow(true);
+    m_compareOverlay->setElevated(true);
+    m_compareOverlay->setFixedHeight(42);
+    m_compareOverlay->setVisible(false);
+
+    QHBoxLayout* cmpPillLay = new QHBoxLayout(m_compareOverlay);
+    cmpPillLay->setContentsMargins(6, 4, 6, 4);
+    cmpPillLay->setSpacing(6);
+
+    m_compareModeTabs = new LiquidGlassTabBar();
+    m_compareModeTabs->setPillHeight(34);
+    m_compareModeTabs->addTab(CanvasWidget::CompareUnderlay, "Underlay", "", "",
+                              "Sharp original dimmed BEHIND untouched cutout (Shift+H to cycle)");
+    m_compareModeTabs->addTab(CanvasWidget::CompareRuby, "Ruby", "", "",
+                              "Photoshop Quick-Mask crimson veil on erased pixels (Shift+H to cycle)");
+    m_compareModeTabs->addTab(CanvasWidget::CompareSplit, "Split", "", "",
+                              "Draggable vertical wipe bar: Original vs Cutout (Shift+H to cycle)");
+    m_compareModeTabs->setMinimumWidth(226);
+    cmpPillLay->addWidget(m_compareModeTabs);
+
+    m_compareDivider = makeGlassDivider(true);
+    cmpPillLay->addWidget(m_compareDivider);
+
+    m_compareOutlineBtn = new GlassButton("Edge", GlassButton::Ghost);
+    m_compareOutlineBtn->setCheckable(true);
+    m_compareOutlineBtn->setFixedHeight(32);
+    m_compareOutlineBtn->setMinimumWidth(62);
+    m_compareOutlineBtn->setToolTip("Toggle crisp 1px cutout boundary outline");
+    cmpPillLay->addWidget(m_compareOutlineBtn);
+
+    // Restore persisted Compare mode, outline, and opacity
+    {
+        QSettings qs("PixelEraserPro", "PixelEraserPro");
+        const int savedMode = std::clamp(qs.value("compare/mode", 0).toInt(), 0, 2);
+        const bool savedOutline = qs.value("compare/outline", true).toBool();
+        const int savedOpacity = std::clamp(qs.value("compare/opacity", 70).toInt(), 0, 100);
+        m_compareOpacitySlider->setValue(savedOpacity, false);
+        m_canvas->setCompareOpacity(savedOpacity / 100.0);
+        m_compareOutlineBtn->setChecked(savedOutline);
+        m_canvas->setCompareOutline(savedOutline);
+        applyCompareModeUI(savedMode, false);
+    }
+
+    connect(m_compareModeTabs, &LiquidGlassTabBar::tabSelected, this, [this](int modeId) {
+        applyCompareModeUI(modeId, true);
+        m_canvas->setFocus();
+    });
+    connect(m_compareOutlineBtn, &QPushButton::toggled, this, [this](bool checked) {
+        m_canvas->setCompareOutline(checked);
+        QSettings qs("PixelEraserPro", "PixelEraserPro");
+        qs.setValue("compare/outline", checked);
+        qs.sync();
+        m_canvas->setFocus();
+    });
 }
 
 void MainWindow::updateProgressPosition() {
@@ -1002,11 +1067,47 @@ void MainWindow::updateProgressPosition() {
         m_progressOverlay->move((m_canvas->width() - m_progressOverlay->width()) / 2,
                                 (m_canvas->height() - m_progressOverlay->height()) / 2);
     }
+    updateCompareOverlayPosition();
+}
+
+void MainWindow::updateCompareOverlayPosition() {
+    if (!m_compareOverlay || !m_canvas) return;
+    if (m_compareOverlay->layout()) {
+        m_compareOverlay->layout()->activate();
+    }
+    m_compareOverlay->adjustSize();
+    const int x = std::max(12, (m_canvas->width() - m_compareOverlay->width()) / 2);
+    m_compareOverlay->move(x, 14);
+}
+
+void MainWindow::applyCompareModeUI(int mode, bool saveSetting) {
+    const int clamped = std::clamp(mode, 0, 2);
+    const auto cm = static_cast<CanvasWidget::CompareMode>(clamped);
+    if (m_compareModeTabs) {
+        m_compareModeTabs->setCurrentId(clamped, false);
+    }
+    if (m_canvas) {
+        m_canvas->setCompareMode(cm);
+    }
+    const bool isSplit = (cm == CanvasWidget::CompareSplit);
+    if (m_compareDivider) m_compareDivider->setVisible(!isSplit);
+    if (m_compareOutlineBtn) m_compareOutlineBtn->setVisible(!isSplit);
+    if (m_compareOpacitySlider) {
+        m_compareOpacitySlider->setEnabled(!isSplit);
+    }
+    updateCompareOverlayPosition();
+
+    if (saveSetting) {
+        QSettings qs("PixelEraserPro", "PixelEraserPro");
+        qs.setValue("compare/mode", clamped);
+        qs.sync();
+    }
 }
 
 void MainWindow::resizeEvent(QResizeEvent* event) {
     QMainWindow::resizeEvent(event);
     updateProgressPosition();
+    updateCompareOverlayPosition();
 }
 
 quint64 MainWindow::beginActiveJob(ActiveJob job, const QString& title, const QString& subtitle) {
@@ -1401,11 +1502,20 @@ void MainWindow::connectSignals() {
             m_canvas->setShowOriginal(checked);
             m_compareAction->setChecked(checked);
         }
+        if (m_compareOverlay) {
+            m_compareOverlay->setVisible(m_isComparing);
+            if (m_isComparing) {
+                updateCompareOverlayPosition();
+                m_compareOverlay->raise();
+            }
+        }
     });
 
     connect(m_compareOpacitySlider, &GlassSliderControl::valueChanged, this, [this](int v) {
         m_lastActiveSlider = m_compareOpacitySlider;
         m_canvas->setCompareOpacity(v / 100.0);
+        QSettings qs("PixelEraserPro", "PixelEraserPro");
+        qs.setValue("compare/opacity", v);
     });
 
     connect(m_canvas, &CanvasWidget::zoomChanged, this, &MainWindow::onZoomChanged);
@@ -2505,7 +2615,8 @@ void MainWindow::showShortcuts() {
         "  Ctrl+0            Fit to Screen\n"
         "  Ctrl+1            Actual Size (100%)\n"
         "  Tab               Toggle Tools Panel\n"
-        "  H                 Compare Original\n"
+        "  H                 Compare Original (Recovery Overlay)\n"
+        "  Shift+H           Cycle Compare Mode (Underlay / Ruby / Split)\n"
         "  I                 Infrared Alpha Dust Scan\n"
         "  Shift+I           Clean Infrared Dust Pixels\n"
         "  Space + Drag      Pan Canvas\n\n"
@@ -2543,6 +2654,24 @@ void MainWindow::toggleCompareOriginal() {
     m_canvas->setShowOriginal(m_isComparing);
     m_compareAction->setChecked(m_isComparing);
     m_compareSwitch->setChecked(m_isComparing);
+    if (m_compareOverlay) {
+        m_compareOverlay->setVisible(m_isComparing);
+        if (m_isComparing) {
+            updateCompareOverlayPosition();
+            m_compareOverlay->raise();
+        }
+    }
+}
+
+void MainWindow::cycleCompareMode() {
+    if (!m_isComparing) {
+        toggleCompareOriginal();
+        return;
+    }
+    const int nextMode = (static_cast<int>(m_canvas->compareMode()) + 1) % 3;
+    applyCompareModeUI(nextMode, true);
+    static const char* kNames[3] = { "Underlay (Sharp Original Behind)", "Ruby (Quick-Mask Veil)", "Split (Draggable Wipe)" };
+    showToast(QString("Compare Mode: %1").arg(kNames[nextMode]), 1800);
 }
 
 void MainWindow::onToolChanged(int toolId) {

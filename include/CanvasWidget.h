@@ -48,8 +48,18 @@ public:
     int infraredGhostPixels() const { return m_ghostPixelCount; }
     int cleanInfraredDustPixels();
 
+    enum CompareMode {
+        CompareUnderlay = 0, // Sharp original dimmed BEHIND crisp untouched cutout
+        CompareRuby = 1,     // Photoshop Quick-Mask crimson veil on erased regions
+        CompareSplit = 2     // Draggable vertical wipe (Left = Original | Right = Cutout)
+    };
+
     void setShowOriginal(bool show);
     bool isShowingOriginal() const { return m_showOriginal; }
+    void setCompareMode(CompareMode mode);
+    CompareMode compareMode() const { return m_compareMode; }
+    void setCompareOutline(bool enabled);
+    bool compareOutline() const { return m_compareOutline; }
     void setCompareOpacity(double opacity);
     void setEdgeSoftening(int level);
     bool applyEdgeSofteningToMask();
@@ -80,13 +90,17 @@ protected:
 private:
     void drawCheckerboard(QPainter& painter, const QRect& clipRect);
     void drawImage(QPainter& painter, const QRect& clipRect);
+    void drawCompareEdgeOutline(QPainter& painter, const QRect& clipRect, int sx1, int sy1, int sx2, int sy2, const QColor& lineColor);
+    void drawSplitDivider(QPainter& painter, int fullW, int fullH);
+    double currentSplitX() const;
+    bool isNearSplitHandle(const QPoint& pos) const;
     void drawBrushCursor(QPainter& painter);
     void updateCheckerTile();
 
     void rebuildFullCache();
     void rebuildMipCache();
     void updateDisplayMipRegion(const QRect& imageRect);
-    void ensureBlurredOriginal();
+    void ensureOriginalCache();
     void rebuildInfraredCache();
     void rebuildInfraredBaseOnly();
     void rebuildInfraredMipRegion(const QRect& imageRect);
@@ -121,9 +135,9 @@ private:
     QImage m_displayMip4;      // 1/4-scale premultiplied mipmap for instant 120 FPS zoomed-out pan/zoom on 4K-8K images!
     bool m_displayDirty = false;
     bool m_displayMipDirty = false;
-    QImage m_originalImage;
+    QImage m_originalImage;    // Full 1:1 native-sharp original for crystal-clear Recovery / Compare
+    QImage m_originalMip4;     // 1/4-scale sharp mipmap for smooth zoomed-out Compare (zoom <= 0.45)
     QImage m_softenedImage;
-    QImage m_blurredOriginal;  // Cached blurred original for compare
     QImage m_infraredImage;    // Cached Infrared Alpha Dust & Stray Chunk visualization
     QImage m_infraredMip4;     // 1/4-scale max-visibility Infrared mipmap so hover/pan/zoom stay 120 FPS!
     cv::Mat m_irDustMask;      // Cached dust mask from last async scan so brushing never wipes untouched pink dust
@@ -137,7 +151,12 @@ private:
     QPointF m_panOffset;
     BackgroundType m_bgType = Dark;
     bool m_showOriginal = false;
-    double m_compareOpacity = 1.0;
+    CompareMode m_compareMode = CompareUnderlay;
+    bool m_compareOutline = true;
+    double m_compareOpacity = 0.70;
+    double m_splitRatio = 0.50;
+    bool m_isDraggingSplit = false;
+    bool m_isHoveringSplit = false;
     int m_edgeSoftening = 0;
     int m_dustChunkCount = 0;
     int m_ghostPixelCount = 0;

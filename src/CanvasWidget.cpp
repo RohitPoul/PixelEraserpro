@@ -169,13 +169,13 @@ void CanvasWidget::setHistoryManager(HistoryManager* historyManager) {
 void CanvasWidget::loadImage(const QString& path) {
     Q_UNUSED(path);
     m_originalImage = QImage();
-    m_blurredOriginal = QImage();
+    m_originalMip4 = QImage();
     rebuildFullCache();
 }
 
 void CanvasWidget::setLoadedCaches(const QImage& displayPremul, const QImage& displayMip4) {
     m_originalImage = QImage();
-    m_blurredOriginal = QImage();
+    m_originalMip4 = QImage();
     m_softenedImage = QImage();
 
     if (displayPremul.isNull()) {
@@ -189,6 +189,10 @@ void CanvasWidget::setLoadedCaches(const QImage& displayPremul, const QImage& di
     m_displayMipDirty = false;
     m_renderedRegion = QRect(0, 0, displayPremul.width(), displayPremul.height());
     m_isLargeImage = false;
+
+    if (m_showOriginal) {
+        ensureOriginalCache();
+    }
 
     if (m_edgeSoftening != 0 && m_bgType != Infrared && m_processor && m_processor->hasImage()) {
         cv::Mat result = m_processor->applySoftening(m_processor->getCurrentImage(), m_edgeSoftening);
@@ -227,13 +231,13 @@ void CanvasWidget::rebuildFullCache() {
         m_renderedRegion = QRect(0, 0, w, h);
         m_isLargeImage = false;
 
-        if (!m_blurredOriginal.isNull() &&
-            (m_blurredOriginal.width() != w || m_blurredOriginal.height() != h)) {
-            m_blurredOriginal = QImage();
+        if (!m_originalImage.isNull() &&
+            (m_originalImage.width() != w || m_originalImage.height() != h)) {
             m_originalImage = QImage();
+            m_originalMip4 = QImage();
         }
         if (m_showOriginal) {
-            ensureBlurredOriginal();
+            ensureOriginalCache();
         }
 
         if (m_edgeSoftening != 0 && m_bgType != Infrared) {
@@ -265,8 +269,8 @@ void CanvasWidget::rebuildFullCache() {
         m_displayDirty = false;
         m_displayMipDirty = false;
         m_originalImage = QImage();
+        m_originalMip4 = QImage();
         m_softenedImage = QImage();
-        m_blurredOriginal = QImage();
         m_infraredImage = QImage();
         m_infraredMip4 = QImage();
         m_irDustMask.release();
@@ -692,34 +696,63 @@ void CanvasWidget::paintBlurredBackdrop(QPainter& painter, const QRect& panelRec
     Q_UNUSED(panelRectInCanvas);
 }
 
-void CanvasWidget::ensureBlurredOriginal() {
+void CanvasWidget::ensureOriginalCache() {
     if (!m_processor || !m_processor->hasImage()) return;
-    int w = m_processor->getWidth();
-    int h = m_processor->getHeight();
-    if (!m_blurredOriginal.isNull() && m_blurredOriginal.width() == w && m_blurredOriginal.height() == h) {
+    const int w = m_processor->getWidth();
+    const int h = m_processor->getHeight();
+    if (!m_originalImage.isNull() && m_originalImage.width() == w && m_originalImage.height() == h) {
         return;
     }
     const cv::Mat& origMat = m_processor->getOriginalImage();
     if (!origMat.empty()) {
-        cv::Mat smallMat, blurredMat;
-        cv::resize(origMat, smallMat, cv::Size(std::max(1, w / 4), std::max(1, h / 4)), 0, 0, cv::INTER_AREA);
-        cv::resize(smallMat, blurredMat, cv::Size(w, h), 0, 0, cv::INTER_LINEAR);
-        m_blurredOriginal = QImage(blurredMat.data, blurredMat.cols, blurredMat.rows,
-                                   static_cast<int>(blurredMat.step), QImage::Format_ARGB32)
-                                   .convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        // Full 1:1 native-sharp original (zero downscale blur so hair & lineart details stay razor sharp!)
+        m_originalImage = QImage(origMat.data, origMat.cols, origMat.rows,
+                                 static_cast<int>(origMat.step), QImage::Format_ARGB32)
+                                 .convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        if (w * h > 2000000) {
+            cv::Mat mipMat;
+            cv::resize(origMat, mipMat, cv::Size(std::max(1, w / 4), std::max(1, h / 4)), 0, 0, cv::INTER_AREA);
+            m_originalMip4 = QImage(mipMat.data, mipMat.cols, mipMat.rows,
+                                    static_cast<int>(mipMat.step), QImage::Format_ARGB32)
+                                    .convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        } else {
+            m_originalMip4 = QImage();
+        }
     }
 }
 
 void CanvasWidget::setShowOriginal(bool show) {
     m_showOriginal = show;
     if (show) {
-        ensureBlurredOriginal();
+        ensureOriginalCache();
+    } else {
+        m_isDraggingSplit = false;
+        m_isHoveringSplit = false;
+        syncActiveCursor();
     }
     update();
 }
 
+void CanvasWidget::setCompareMode(CompareMode mode) {
+    if (m_compareMode == mode) return;
+    m_compareMode = mode;
+    m_isDraggingSplit = false;
+    m_isHoveringSplit = false;
+    if (m_showOriginal) {
+        ensureOriginalCache();
+    }
+    syncActiveCursor();
+    update();
+}
+
+void CanvasWidget::setCompareOutline(bool enabled) {
+    if (m_compareOutline == enabled) return;
+    m_compareOutline = enabled;
+    update();
+}
+
 void CanvasWidget::setCompareOpacity(double opacity) {
-    m_compareOpacity = opacity;
+    m_compareOpacity = std::clamp(opacity, 0.0, 1.0);
     update();
 }
 
@@ -995,7 +1028,8 @@ void CanvasWidget::paintEvent(QPaintEvent* event) {
         drawImage(painter, dirtyRect);
     }
 
-    if (!m_spaceHeld && !m_isPanning && m_mouseInWidget && m_toolManager &&
+    if (!m_spaceHeld && !m_isPanning && !m_isDraggingSplit && !m_isHoveringSplit &&
+        m_mouseInWidget && m_toolManager &&
         m_toolManager->currentTool() != ToolManager::AutoColor && !m_displayImage.isNull()) {
         drawBrushCursor(painter);
     }
@@ -1060,20 +1094,289 @@ void CanvasWidget::drawImage(QPainter& painter, const QRect& clipRect) {
             (sy2 - sy1) * m_zoom
         );
 
-        painter.drawImage(subTargetRect, *imgToDraw, subSourceRect);
+        const bool canCompare = m_showOriginal && !m_originalImage.isNull();
+        const bool useOrigMip = (m_zoom <= 0.45 && !m_originalMip4.isNull());
+        const QImage& origDraw = useOrigMip ? m_originalMip4 : m_originalImage;
+        const double origScale = useOrigMip
+            ? (static_cast<double>(m_originalMip4.width()) / std::max(1, fullW))
+            : 1.0;
+        const QRectF origSourceRect(sx1 * origScale, sy1 * origScale,
+                                    (sx2 - sx1) * origScale, (sy2 - sy1) * origScale);
 
-        if (m_showOriginal && !m_blurredOriginal.isNull()) {
-            painter.setOpacity(m_compareOpacity * 0.7);
-            painter.drawImage(subTargetRect, m_blurredOriginal, QRectF(sx1, sy1, sx2 - sx1, sy2 - sy1));
-            painter.setOpacity(1.0);
+        if (!canCompare) {
+            painter.drawImage(subTargetRect, *imgToDraw, subSourceRect);
+        } else if (m_compareMode == CompareUnderlay) {
+            // 1. Sharp Underlay: full-resolution original dimmed BEHIND crisp, untouched foreground cutout!
+            if (m_compareOpacity > 0.001) {
+                const int plateAlpha = std::clamp(static_cast<int>(std::lround(m_compareOpacity * 240.0)), 0, 255);
+                painter.fillRect(subTargetRect, QColor(10, 12, 16, plateAlpha));
+                painter.setOpacity(m_compareOpacity * 0.78);
+                painter.drawImage(subTargetRect, origDraw, origSourceRect);
+                painter.setOpacity(1.0);
+            }
+            painter.drawImage(subTargetRect, *imgToDraw, subSourceRect);
+            if (m_compareOutline) {
+                drawCompareEdgeOutline(painter, clipRect, sx1, sy1, sx2, sy2, QColor(96, 232, 255, 235));
+            }
+        } else if (m_compareMode == CompareRuby) {
+            // 2. Photoshop Quick Mask: full-sharp original with translucent crimson veil on erased regions ONLY!
+            painter.drawImage(subTargetRect, origDraw, origSourceRect);
+            if (m_compareOpacity > 0.001) {
+                const int rubyAlpha = std::clamp(static_cast<int>(std::lround(m_compareOpacity * 172.0)), 0, 255);
+                painter.fillRect(subTargetRect, QColor(228, 34, 74, rubyAlpha));
+            }
+            painter.drawImage(subTargetRect, *imgToDraw, subSourceRect);
+            if (m_compareOutline) {
+                drawCompareEdgeOutline(painter, clipRect, sx1, sy1, sx2, sy2, QColor(255, 255, 255, 240));
+            }
+        } else {
+            // 3. Interactive Split Wipe: Left = 1:1 Sharp Original | Right = Live Cutout
+            const double splitX = currentSplitX();
+
+            painter.save();
+            painter.setClipRect(QRectF(0.0, 0.0, splitX, static_cast<double>(height())).intersected(QRectF(clipRect)));
+            painter.drawImage(subTargetRect, origDraw, origSourceRect);
+            painter.restore();
+
+            painter.save();
+            painter.setClipRect(QRectF(splitX, 0.0, std::max(0.0, width() - splitX), static_cast<double>(height())).intersected(QRectF(clipRect)));
+            painter.drawImage(subTargetRect, *imgToDraw, subSourceRect);
+            painter.restore();
         }
     }
 
-    if (m_showOriginal && !m_blurredOriginal.isNull()) {
-        painter.setPen(QColor(255, 255, 255, 210));
-        painter.setFont(QFont("Segoe UI", 11, QFont::Bold));
-        painter.drawText(rect().adjusted(10, 14, -10, -10), Qt::AlignTop | Qt::AlignHCenter, "COMPARING ORIGINAL");
+    if (m_showOriginal && !m_originalImage.isNull() && m_compareMode == CompareSplit) {
+        drawSplitDivider(painter, fullW, fullH);
     }
+}
+
+double CanvasWidget::currentSplitX() const {
+    if (!m_processor || !m_processor->hasImage()) {
+        return width() * 0.5;
+    }
+    const double imgLeft = m_panOffset.x();
+    const double imgRight = m_panOffset.x() + m_processor->getWidth() * m_zoom;
+    const double minX = std::max(18.0, imgLeft);
+    const double maxX = std::min(static_cast<double>(width()) - 18.0, imgRight);
+    if (maxX > minX + 44.0) {
+        return minX + std::clamp(m_splitRatio, 0.02, 0.98) * (maxX - minX);
+    }
+    return std::clamp(m_splitRatio, 0.02, 0.98) * static_cast<double>(width());
+}
+
+bool CanvasWidget::isNearSplitHandle(const QPoint& pos) const {
+    if (!m_showOriginal || m_compareMode != CompareSplit || m_originalImage.isNull()) {
+        return false;
+    }
+    const double splitX = currentSplitX();
+    const double dx = std::abs(pos.x() - splitX);
+    if (dx <= 12.0) return true;
+    const double midY = height() * 0.5;
+    const double dy = pos.y() - midY;
+    return (dx * dx + dy * dy) <= (22.0 * 22.0);
+}
+
+void CanvasWidget::drawCompareEdgeOutline(
+    QPainter& painter, const QRect& clipRect, int sx1, int sy1, int sx2, int sy2, const QColor& lineColor
+) {
+    if (!m_processor || !m_processor->hasImage()) return;
+    const bool useSoft = (m_edgeSoftening != 0 && !m_softenedImage.isNull());
+    const cv::Mat& curMat = m_processor->getCurrentImage();
+    if (!useSoft && curMat.empty()) return;
+
+    const int imgW = useSoft ? m_softenedImage.width() : curMat.cols;
+    const int imgH = useSoft ? m_softenedImage.height() : curMat.rows;
+
+    auto isFg = [&](int x, int y) -> bool {
+        if (x < 0 || x >= imgW || y < 0 || y >= imgH) return false;
+        if (useSoft) {
+            return m_softenedImage.constScanLine(y)[x * 4 + 3] >= 128;
+        }
+        return curMat.ptr<cv::Vec4b>(y)[x][3] >= 128;
+    };
+
+    if (m_zoom >= 2.0) {
+        // Zoomed-in exact pixel-grid hairline (always 1.25px thin, never chunky blocks!)
+        const int xStart = std::max(0, sx1);
+        const int yStart = std::max(0, sy1);
+        const int xEnd = std::min(imgW, sx2);
+        const int yEnd = std::min(imgH, sy2);
+
+        QVector<QLineF> lines;
+        lines.reserve(2048);
+
+        for (int y = yStart; y < yEnd; ++y) {
+            const double syTop = m_panOffset.y() + y * m_zoom;
+            const double syBot = syTop + m_zoom;
+            bool prevFg = isFg(xStart, y);
+            for (int x = xStart; x < xEnd; ++x) {
+                const bool curFg = (x == xStart) ? prevFg : isFg(x, y);
+                if (x + 1 < xEnd) {
+                    const bool rightFg = isFg(x + 1, y);
+                    if (curFg != rightFg) {
+                        const double sx = m_panOffset.x() + (x + 1) * m_zoom;
+                        lines.append(QLineF(sx, syTop, sx, syBot));
+                    }
+                    prevFg = rightFg;
+                }
+                if (y + 1 < yEnd) {
+                    const bool downFg = isFg(x, y + 1);
+                    if (curFg != downFg) {
+                        const double sxLeft = m_panOffset.x() + x * m_zoom;
+                        lines.append(QLineF(sxLeft, syBot, sxLeft + m_zoom, syBot));
+                    }
+                }
+            }
+        }
+
+        if (!lines.isEmpty()) {
+            painter.save();
+            painter.setRenderHint(QPainter::Antialiasing, false);
+            painter.setPen(QPen(QColor(0, 0, 0, 145), 2.5));
+            painter.drawLines(lines);
+            painter.setPen(QPen(lineColor, 1.25));
+            painter.drawLines(lines);
+            painter.restore();
+        }
+        return;
+    }
+
+    // Normal / zoomed-out: 1-screen-pixel crisp hairline scanned ONLY across clipRect (< 0.4ms!)
+    const int dstX1 = std::max(clipRect.left(), static_cast<int>(std::floor(m_panOffset.x())));
+    const int dstY1 = std::max(clipRect.top(), static_cast<int>(std::floor(m_panOffset.y())));
+    const int dstX2 = std::min(clipRect.right() + 1, static_cast<int>(std::ceil(m_panOffset.x() + imgW * m_zoom)));
+    const int dstY2 = std::min(clipRect.bottom() + 1, static_cast<int>(std::ceil(m_panOffset.y() + imgH * m_zoom)));
+    const int dstW = dstX2 - dstX1;
+    const int dstH = dstY2 - dstY1;
+    if (dstW <= 1 || dstH <= 1) return;
+
+    QImage outlineImg(dstW, dstH, QImage::Format_ARGB32_Premultiplied);
+    outlineImg.fill(0);
+
+    const double invZoom = 1.0 / m_zoom;
+    const uint32_t brightPx =
+        (static_cast<uint32_t>(lineColor.alpha()) << 24) |
+        (static_cast<uint32_t>((lineColor.red() * lineColor.alpha() + 127) / 255) << 16) |
+        (static_cast<uint32_t>((lineColor.green() * lineColor.alpha() + 127) / 255) << 8) |
+        static_cast<uint32_t>((lineColor.blue() * lineColor.alpha() + 127) / 255);
+    const uint32_t shadowPx = 0x88000000u;
+
+    std::vector<int> imgXs(dstW);
+    for (int dx = 0; dx < dstW; ++dx) {
+        imgXs[dx] = static_cast<int>(std::floor((dstX1 + dx + 0.5 - m_panOffset.x()) * invZoom));
+    }
+
+    std::vector<uint8_t> prevRow(dstW, 0);
+    std::vector<uint8_t> currRow(dstW, 0);
+
+    for (int dy = 0; dy < dstH; ++dy) {
+        const int iy = static_cast<int>(std::floor((dstY1 + dy + 0.5 - m_panOffset.y()) * invZoom));
+        const uchar* softRow = (useSoft && iy >= 0 && iy < imgH) ? m_softenedImage.constScanLine(iy) : nullptr;
+        const cv::Vec4b* matRow = (!useSoft && iy >= 0 && iy < imgH) ? curMat.ptr<cv::Vec4b>(iy) : nullptr;
+
+        for (int dx = 0; dx < dstW; ++dx) {
+            const int ix = imgXs[dx];
+            if (ix >= 0 && ix < imgW && (softRow || matRow)) {
+                currRow[dx] = softRow ? (softRow[ix * 4 + 3] >= 128 ? 1 : 0)
+                                      : (matRow[ix][3] >= 128 ? 1 : 0);
+            } else {
+                currRow[dx] = 0;
+            }
+        }
+
+        uint32_t* outRow = reinterpret_cast<uint32_t*>(outlineImg.scanLine(dy));
+        for (int dx = 0; dx < dstW; ++dx) {
+            const uint8_t c = currRow[dx];
+            const bool diffR = (dx + 1 < dstW) && (c != currRow[dx + 1]);
+            const bool diffL = (dx > 0) && (c != currRow[dx - 1]);
+            const bool diffU = (dy > 0) && (c != prevRow[dx]);
+            if (c) {
+                if (diffR || diffL || diffU) {
+                    outRow[dx] = brightPx;
+                }
+            } else {
+                if (diffR || diffL || diffU) {
+                    outRow[dx] = shadowPx;
+                }
+            }
+        }
+        if (dy > 0) {
+            uint32_t* prevOut = reinterpret_cast<uint32_t*>(outlineImg.scanLine(dy - 1));
+            for (int dx = 0; dx < dstW; ++dx) {
+                if (prevRow[dx] && !currRow[dx] && prevOut[dx] == 0) {
+                    prevOut[dx] = brightPx;
+                } else if (!prevRow[dx] && currRow[dx] && prevOut[dx] == 0) {
+                    prevOut[dx] = shadowPx;
+                }
+            }
+        }
+        std::swap(prevRow, currRow);
+    }
+
+    painter.drawImage(dstX1, dstY1, outlineImg);
+}
+
+void CanvasWidget::drawSplitDivider(QPainter& painter, int fullW, int fullH) {
+    Q_UNUSED(fullW);
+    const double splitX = currentSplitX();
+    const double imgTop = std::max(0.0, m_panOffset.y());
+    const double imgBot = std::min(static_cast<double>(height()), m_panOffset.y() + fullH * m_zoom);
+    const double lineTop = (imgBot > imgTop + 20.0) ? imgTop : 0.0;
+    const double lineBot = (imgBot > imgTop + 20.0) ? imgBot : static_cast<double>(height());
+    const double midY = (lineTop + lineBot) * 0.5;
+
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    // Dual-contrast vertical hairline bounded cleanly to the visible image height
+    painter.setPen(QPen(QColor(0, 0, 0, 145), 3.2));
+    painter.drawLine(QPointF(splitX, lineTop), QPointF(splitX, lineBot));
+    painter.setPen(QPen(QColor(255, 255, 255, 232), 1.4));
+    painter.drawLine(QPointF(splitX, lineTop), QPointF(splitX, lineBot));
+
+    // Sleek circular Liquid Glass grip handle
+    const double r = (m_isDraggingSplit || m_isHoveringSplit) ? 17.5 : 15.5;
+    QRectF handleRect(splitX - r, midY - r, r * 2.0, r * 2.0);
+    painter.setPen(QPen(QColor(255, 255, 255, m_isDraggingSplit ? 245 : 185), 1.4));
+    painter.setBrush(QColor(20, 22, 28, m_isDraggingSplit ? 235 : 205));
+    painter.drawEllipse(handleRect);
+
+    // Crisp left/right chevrons inside grip handle
+    painter.setPen(QPen(QColor(245, 248, 255, 240), 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    QPainterPath leftChev;
+    leftChev.moveTo(splitX - 3.5, midY - 4.0);
+    leftChev.lineTo(splitX - 7.5, midY);
+    leftChev.lineTo(splitX - 3.5, midY + 4.0);
+    painter.drawPath(leftChev);
+
+    QPainterPath rightChev;
+    rightChev.moveTo(splitX + 3.5, midY - 4.0);
+    rightChev.lineTo(splitX + 7.5, midY);
+    rightChev.lineTo(splitX + 3.5, midY + 4.0);
+    painter.drawPath(rightChev);
+
+    // Compact ORIGINAL / CUTOUT bottom side pills with guaranteed 24px breathing gap around divider
+    QFont tagFont("Segoe UI", 9, QFont::Bold);
+    tagFont.setLetterSpacing(QFont::AbsoluteSpacing, 0.7);
+    painter.setFont(tagFont);
+    QFontMetrics fm(tagFont);
+    const int th = 22;
+    const double tagY = std::min(static_cast<double>(height()) - th - 14.0, std::max(64.0, lineBot - th - 12.0));
+    auto drawSideTag = [&](const QString& text, bool alignRightOfDivider) {
+        const int tw = fm.horizontalAdvance(text) + 18;
+        const double x = alignRightOfDivider ? (splitX + 12.0) : (splitX - 12.0 - tw);
+        if (x < 8.0 || x + tw > width() - 8.0) return;
+        QRectF pill(x, tagY, tw, th);
+        painter.setPen(QPen(QColor(255, 255, 255, 62), 1.0));
+        painter.setBrush(QColor(16, 18, 24, 200));
+        painter.drawRoundedRect(pill, 11.0, 11.0);
+        painter.setPen(QColor(238, 242, 250, 235));
+        painter.drawText(pill, Qt::AlignCenter, text);
+    };
+    drawSideTag("ORIGINAL", false);
+    drawSideTag("CUTOUT", true);
+
+    painter.restore();
 }
 
 void CanvasWidget::drawBrushCursor(QPainter& painter) {
@@ -1131,6 +1434,12 @@ void CanvasWidget::mousePressEvent(QMouseEvent* event) {
     }
 
     if (event->button() == Qt::LeftButton && m_processor && m_processor->hasImage()) {
+        if (isNearSplitHandle(event->pos())) {
+            m_isDraggingSplit = true;
+            setCursor(Qt::SplitHCursor);
+            update();
+            return;
+        }
         QPoint imagePos = screenToImage(event->pos());
         const int imgW = m_processor->getWidth();
         const int imgH = m_processor->getHeight();
@@ -1212,6 +1521,21 @@ void CanvasWidget::mouseMoveEvent(QMouseEvent* event) {
         return;
     }
 
+    if (m_isDraggingSplit) {
+        const double imgLeft = m_panOffset.x();
+        const double imgRight = m_panOffset.x() + m_processor->getWidth() * m_zoom;
+        const double minX = std::max(18.0, imgLeft);
+        const double maxX = std::min(static_cast<double>(width()) - 18.0, imgRight);
+        if (maxX > minX + 44.0) {
+            m_splitRatio = std::clamp((event->pos().x() - minX) / (maxX - minX), 0.02, 0.98);
+        } else {
+            m_splitRatio = std::clamp(event->pos().x() / std::max(1.0, static_cast<double>(width())), 0.02, 0.98);
+        }
+        m_lastMousePos = event->pos();
+        update();
+        return;
+    }
+
     if (m_isPanning) {
         QPoint delta = event->pos() - m_lastMousePos;
         m_panOffset += QPointF(delta);
@@ -1252,9 +1576,16 @@ void CanvasWidget::mouseMoveEvent(QMouseEvent* event) {
         return;
     }
 
+    const bool nearSplit = isNearSplitHandle(event->pos());
+    if (nearSplit != m_isHoveringSplit) {
+        m_isHoveringSplit = nearSplit;
+        syncActiveCursor();
+        update();
+    }
+
     if (m_toolManager) {
         syncActiveCursor();
-        if (m_toolManager->currentTool() != ToolManager::AutoColor) {
+        if (!m_isHoveringSplit && m_toolManager->currentTool() != ToolManager::AutoColor) {
             int r = static_cast<int>(m_toolManager->brushSize() * m_zoom / 2) + 10;
             QRect oldRect(m_lastMousePos.x() - r, m_lastMousePos.y() - r, r * 2, r * 2);
             QRect newRect(event->pos().x() - r, event->pos().y() - r, r * 2, r * 2);
@@ -1267,7 +1598,9 @@ void CanvasWidget::mouseMoveEvent(QMouseEvent* event) {
 void CanvasWidget::syncActiveCursor() {
     if (!m_toolManager) return;
     Qt::CursorShape target = Qt::ArrowCursor;
-    if (m_spaceHeld) {
+    if (m_isDraggingSplit || m_isHoveringSplit) {
+        target = Qt::SplitHCursor;
+    } else if (m_spaceHeld) {
         target = m_isPanning ? Qt::ClosedHandCursor : Qt::OpenHandCursor;
     } else if (m_mouseInWidget && m_processor && m_processor->hasImage()) {
         target = (m_toolManager->currentTool() == ToolManager::AutoColor) ? Qt::CrossCursor : Qt::BlankCursor;
@@ -1279,6 +1612,12 @@ void CanvasWidget::syncActiveCursor() {
 
 void CanvasWidget::mouseReleaseEvent(QMouseEvent* event) {
     Q_UNUSED(event);
+
+    if (m_isDraggingSplit) {
+        m_isDraggingSplit = false;
+        syncActiveCursor();
+        update();
+    }
 
     if (m_isPanning) {
         m_isPanning = false;

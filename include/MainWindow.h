@@ -62,6 +62,7 @@ private slots:
     void fitToScreen();
     void zoomToActual();
     void toggleCompareOriginal();
+    void cycleCompareMode();
     void toggleInfraredMode();
     void cleanInfraredDust();
     void applyEdgeSoftening();
@@ -107,6 +108,8 @@ private:
     void setupShortcuts();
     void connectSignals();
     void updateProgressPosition();
+    void updateCompareOverlayPosition();
+    void applyCompareModeUI(int mode, bool saveSetting = true);
     void loadImageFile(const QString& path);
     void enqueueImagePaths(const QStringList& paths, bool switchToFirstNew = true);
     void switchToQueueIndex(int targetIndex);
@@ -141,6 +144,10 @@ private:
     GlassPanel* m_queueDockPanel = nullptr;
     GlassPanel* m_statusBarPanel = nullptr;
     GlassPanel* m_progressOverlay = nullptr; // Temporary overlay ONLY during AI jobs
+    GlassPanel* m_compareOverlay = nullptr;  // Floating Liquid Glass mode pill when Compare Original [H] is ON
+    LiquidGlassTabBar* m_compareModeTabs = nullptr;
+    GlassButton* m_compareOutlineBtn = nullptr;
+    QWidget* m_compareDivider = nullptr;
 
     // Top Chrome Bar controls (Unified Titlebar + Toolbar + Window Controls)
     QLabel* m_titleFileLabel = nullptr;
